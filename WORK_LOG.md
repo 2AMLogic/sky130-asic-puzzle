@@ -9,6 +9,10 @@ updated.
 
 - [2026-08](work_log/WORK_LOG_2026-08.md)
 
+### 2026-11-29
+
+- **PR #222**: chore: resync installed Loom surfaces
+
 ### 2026-11-24
 
 - **PR #217**: docs: replace stale ROADMAP Now inventory with dated pointer
