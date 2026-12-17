@@ -209,7 +209,8 @@ def build_vcd_replay_testbench(
     list, in document order, and then sorted by time and signal name — a
     stable sort, so events on one signal at a repeated timestamp keep their
     document order. Signals that share a VCD identifier (an alias) each
-    take every change of that identifier.
+    take every change of that identifier. An output-only replay (`input_names`
+    empty) has no stimulus to collect and does not pass over the change list.
     """
     missing_ports = [n for n in input_names + output_names if n not in port_map]
     if missing_ports:
@@ -230,11 +231,13 @@ def build_vcd_replay_testbench(
     names_by_identifier: dict[str, list[str]] = {}
     for name in input_names:
         names_by_identifier.setdefault(recorded.var_by_name(name).identifier, []).append(name)
-    events = [
-        (change.time, name, change.value)
-        for change in recorded.changes
-        for name in names_by_identifier.get(change.identifier, ())
-    ]
+    events: list[tuple[int, str, str]] = []
+    if names_by_identifier:
+        events = [
+            (change.time, name, change.value)
+            for change in recorded.changes
+            for name in names_by_identifier.get(change.identifier, ())
+        ]
     events.sort(key=lambda e: (e[0], e[1]))
 
     lines: list[str] = []
