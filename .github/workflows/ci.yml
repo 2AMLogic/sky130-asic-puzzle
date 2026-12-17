@@ -141,6 +141,13 @@ jobs:
       - name: Warm-up LVS rejects invalid arguments before touching reports
         run: ./scripts/test-warmup-klt-lvs-args.sh
 
+      - name: Extractor self-test preserves existing Verilog on failure
+        # Start without KLayout to exercise the runner's interpreter handoff.
+        run: |
+          python3 -m venv --without-pip "$RUNNER_TEMP/extract-artifact-tests"
+          KLAYOUT_PYTHON="$(command -v python3)" \
+            "$RUNNER_TEMP/extract-artifact-tests/bin/python" scripts/test-extract-artifacts.py -v
+
       - name: Extraction mutation check selftest (no PDK, no puzzle files)
         # issue #194: exercises the shared drop-instance mutation helper
         # (scripts/lib/extraction-mutation-check.sh) against committed extracted
@@ -149,6 +156,18 @@ jobs:
         # 3 inconclusive/branch-budget-exhausted -> fail with diagnostic, #199)
         # plus mutation-generation failure.
         run: ./scripts/test-extraction-mutation-check.sh
+
+      - name: klt lvs report runner selftest (no PDK, no klt, no puzzle files)
+        # issue #253: scripts/warmup-klt-lvs.sh wrote klt stdout straight into
+        # evidence/, so an exit-1 error envelope replaced the committed 01
+        # report and then raised a traceback. Both recording scripts now stage
+        # through scripts/lib/klt-lvs-report.sh. This runs each over a scratch
+        # repo with a klt double (exit-0 and exit-3 reports, an exit-1 error,
+        # an exit-4 crash) and asserts that a failed request leaves the
+        # committed envelope byte-identical, that the warm-up still elides
+        # reference names, that --check-only rewrites nothing, and that the
+        # puzzle probe still falls through to the committed reference.
+        run: ./scripts/test-klt-lvs-report.sh
 
       - name: Fetch upstream puzzle files
         # janestreet/asic-puzzle-2026 carries no license; these land in puzzle/,
@@ -231,14 +250,11 @@ jobs:
         # Runs tools/test-compare (comparator self-test + three mutation tests),
         # tools/test-inventory and tools/test-pins (inventory/pins self-tests,
         # issue #10) with --layout warmup, and the end-to-end 04_final.gds ->
-        # extract -> compare gate. A missing/non-functional tools/extract is a
-        # hard failure, and so is a missing klt (--require-klt, issue #63).
-        # Warm-up files only: the two self-tests run their synthetic, warm-up
-        # and CLI failure checks here and their puzzle.gds assertions in the
-        # puzzle extraction regression below (issue #238), so a damaged
-        # puzzle.gds cannot fail this step. This is the job's only run of the
-        # synthetic and CLI failure checks, which need no real layout; the
-        # puzzle regression passes --smoke-only (issue #243).
+        # extract -> compare gate. tools/test-extract checks the warm-up cell
+        # histogram, ports and equivalence to 01_netlist.v before publishing
+        # build/warmup-extracted.v (issue #242). --require-klt also gates the
+        # independent extraction. Only warm-up layout files are read here.
+        # Inventory and pins run their synthetic and CLI checks here once.
         run: ./scripts/warmup-regression.sh --no-fetch --require-klt
 
       - name: Warm-up LVS envelopes reproduce (klt lvs --check)
@@ -257,13 +273,11 @@ jobs:
       - name: Puzzle extraction regression
         # issue #68: puzzle.gds -> tools/extract and klt extract -> compare
         # against evidence/puzzle-extracted.v, the one-floating-net invariant,
-        # and a mutation check. Also runs tools/test-inventory and
-        # tools/test-pins with --layout puzzle --smoke-only (issues #238,
-        # #243): the full layout's instance counts and its
-        # zero-unresolved-pins check, which the warm-up regression no longer
-        # runs — and only those, since the synthetic and CLI failure checks
-        # it already ran need no real layout. Outputs land in gitignored
-        # build/.
+        # and a mutation check. tools/test-extract --layout puzzle keeps its
+        # synthetic and CLI checks here and leaves the warm-up extraction to
+        # the warm-up regression (issue #242). Inventory and pins use --layout
+        # puzzle --smoke-only for the full layout's instance counts and
+        # zero-unresolved-pins check (issues #238, #243).
         run: ./scripts/puzzle-regression.sh --no-fetch --require-klt
 
       - name: Assert no upstream puzzle file is tracked

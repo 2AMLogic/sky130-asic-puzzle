@@ -8,10 +8,13 @@
 #   build/warmup-klt-lvs.spice --klt lvs--> puzzle/warmup/02_netlist_with_power_rails.v (PG pins)
 #
 # With no arguments, rewrites evidence/warmup-klt-lvs-{01,02}.json with the
-# klt lvs envelopes (reference-side net/instance names elided). The pinned
-# verdicts live separately in evidence/warmup-klt-lvs-expected.json.
-# `--check-only` re-extracts and runs the cheap
-# `klt lvs --check` on the COMMITTED envelopes without rewriting them (CI, #159).
+# klt lvs envelopes (reference-side net/instance names elided). Each report is
+# staged privately under build/ by scripts/lib/klt-lvs-report.sh and atomically
+# installed after summarisation and elision, so a request that produces no
+# report leaves the committed envelope untouched (issue #253). The
+# pinned verdicts live separately in evidence/warmup-klt-lvs-expected.json.
+# `--check-only` re-extracts and runs the cheap `klt lvs --check` on the
+# COMMITTED envelopes without rewriting them (CI, #159).
 # Re-recording needs a klt carrying the klayout-tools#5631 fix (post-0.9.2):
 # puzzle/ is a git clone, and klt 0.9.2 records the reference path relative to it
 # (`warmup/01_netlist.v`), which --check then cannot resolve from this repo's
@@ -37,8 +40,10 @@
 # self-tested by tools/test-lvs-verdict -- compares both envelopes after both
 # references have run, so one run reports both verdicts, and names any moved
 # value with its direction. Any move fails, including 02 turning into a match:
-# that is a stale pin to promote after the upstream fix, not a pass. A klt
-# crash (rc > 3) stays a hard error, above.
+# that is a stale pin to promote after the upstream fix, not a pass. Any other
+# klt exit -- its clean error (1) or a crash -- is a hard error that propagates
+# the code with the reference named and leaves that reference's envelope as it
+# was.
 set -euo pipefail
 
 if (( $# > 0 )) && [[ $# != 1 || $1 != --check-only ]]; then
@@ -59,6 +64,11 @@ PDK="${PDK:-sky130A}"
 # PDK_JSON, LIBS_REF and CELL_LEF, exiting 2 with this prefix on any missing
 # prerequisite. Sourced, so the variables land in this script's scope.
 source scripts/lib/klt-lvs-preamble.sh 'warmup-klt-lvs'
+
+# Shared `klt lvs` report runner (scripts/lib/klt-lvs-report.sh): run_lvs
+# stages a report for a verdict exit (0 or 3) and propagates every other
+# exit. Sourced, so it reads $LAYOUT_NETLIST, $TOP and $PDK set above.
+source scripts/lib/klt-lvs-report.sh 'warmup-klt-lvs'
 
 if [ ! -f "$WARMUP/04_final.gds" ]; then
   ./scripts/fetch-puzzle.sh
@@ -81,21 +91,23 @@ if (( $# == 1 )); then
   exit 0
 fi
 
-for ref in 01:01_netlist 02:02_netlist_with_power_rails; do
-  tag="${ref%%:*}"; name="${ref#*:}"
-  out="evidence/warmup-klt-lvs-$tag.json"
-  # Request on stdin so paths are relative to the repo root, the same base
-  # `klt lvs --check` resolves them against when re-run from the repo root.
-  rc=0
-  klt lvs - --format json > "$out" <<JSON || rc=$?
-{"layout": {"netlist": "$LAYOUT_NETLIST", "top": "$TOP"},
- "reference": {"netlist": "$WARMUP/$name.v", "top": "$TOP",
-               "form": "gate-level-verilog", "library": "sky130_fd_sc_hd",
-               "pdk": "$PDK"}}
-JSON
-  # exit 3 is a mismatch verdict, not a failure to run
-  [ "$rc" -le 3 ] || { echo "warmup-klt-lvs: klt lvs crashed (rc=$rc) on $name" >&2; exit "$rc"; }
-  python3 -I - "$out" "$name" <<'PY'
+record_report() (
+  local tag="$1" name="$2"
+  local out="evidence/warmup-klt-lvs-$tag.json"
+  local staged publish_dir='' redacted rc=0
+  staged="$(mktemp "$BUILD/warmup-klt-lvs-$tag.XXXXXX")"
+  trap 'rm -f -- "$staged"; [ -z "$publish_dir" ] || rm -rf -- "$publish_dir"' EXIT
+  run_lvs "$WARMUP/$name.v" "$staged" "$name" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "warmup-klt-lvs: nothing installed to $out" >&2
+    exit "$rc"
+  fi
+
+  # Write the redacted report on the destination filesystem so publication
+  # can replace the previous report in a single rename.
+  publish_dir="$(mktemp -d evidence/.warmup-klt-lvs.XXXXXX)"
+  redacted="$publish_dir/${out##*/}"
+  python3 -I - "$staged" > "$redacted" <<'PY'
 import json, sys
 path = sys.argv[1]
 d = json.load(open(path))
@@ -106,14 +118,14 @@ d.pop("net_correspondence", None)
 for m in d["mismatches"]:
     if isinstance(m.get("instance"), dict) and m["instance"].get("reference"):
         m["instance"]["reference"] = "<elided>"
-with open(path, "w") as f:
-    json.dump(d, f, indent=2)
-    f.write("\n")
-pc = d["power_connectivity"]
-print(f"{sys.argv[2]}: status={d['status']} power_connectivity={pc['status']} "
-      f"body_verification={d['body_verification']['status']} mismatches={d['mismatch_count']}")
+json.dump(d, sys.stdout, indent=2)
+sys.stdout.write("\n")
 PY
-done
+  mv -f -- "$redacted" "$out"
+)
+
+record_report 01 01_netlist
+record_report 02 02_netlist_with_power_rails
 
 # Verdict gate (#158): both envelopes exist now, so compare them against the
 # pinned expectations before exiting -- a completed run that moved either

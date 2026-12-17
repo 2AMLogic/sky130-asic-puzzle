@@ -27,12 +27,19 @@
 #      their full-layout (puzzle.gds) assertions run in
 #      scripts/puzzle-regression.sh, so a damaged puzzle.gds cannot redden
 #      the warm-up. With no argument (npm test) each self-test does both.
-#      This is CI's only run of the synthetic and CLI failure checks, which
-#      depend on no real layout: the puzzle regression passes --smoke-only
-#      (issue #243) instead of repeating them.
-#   3. The end-to-end gate — extract 04_final.gds with tools/extract and feed
-#      its output straight into tools/compare against 01_netlist.v. A missing
-#      or broken extractor is a hard failure.
+#      Inventory and pins run their synthetic and CLI checks here once. The
+#      puzzle regression selects their real-layout checks with --smoke-only.
+#   3. The end-to-end gate — tools/test-extract's warm-up smoke test (step 4,
+#      issue #242). It extracts 04_final.gds with tools/extract once, checks
+#      the exact cell histogram and port set, and feeds its output straight
+#      into tools/compare against 01_netlist.v. A missing or broken extractor
+#      is a hard failure, and so is a missing warm-up file or klayout: the
+#      smoke test publishes the Verilog it staged to build/warmup-extracted.v
+#      only once those checks pass, so a run that cannot produce it fails
+#      instead of skipping, and a failed check leaves an existing file there
+#      untouched. The puzzle regression runs the same self-test with its
+#      warm-up half left out (--layout puzzle), so CI extracts and compares
+#      the warm-up once, here.
 #
 # Extraction output is written to build/ (gitignored) and never committed: it is
 # a derived representation of an upstream file that carries no license
@@ -100,10 +107,17 @@ echo
 echo "4. End-to-end: 04_final.gds -> extract -> compare against 01_netlist.v"
 hr
 mkdir -p "$BUILD"
-echo "running: tools/extract $LAYOUT -o $EXTRACTED"
-"$ROOT/tools/extract" "$LAYOUT" -o "$EXTRACTED"
-echo "running: tools/compare $EXTRACTED $GOLDEN"
-"$ROOT/tools/compare" "$EXTRACTED" "$GOLDEN"
+# Issue #242. Before, this step ran tools/extract and tools/compare itself
+# and the puzzle regression's extractor self-test repeated both. The smoke
+# test prints the comparator's report, and --warmup-verilog publishes its
+# staged Verilog to $EXTRACTED after all checks pass, including the CLI
+# checks. The artifact request requires both warm-up files and klayout.
+echo "running: tools/test-extract --layout warmup --warmup-verilog $EXTRACTED"
+"$ROOT/tools/test-extract" --layout warmup --warmup-verilog "$EXTRACTED"
+if [[ ! -f "$EXTRACTED" || ! -s "$EXTRACTED" ]]; then
+  echo "FAILED — expected a nonempty Verilog file at $EXTRACTED." >&2
+  exit 1
+fi
 
 echo
 echo "5. Second extractor: 04_final.gds -> klt extract --abstract-cells -> compare"
