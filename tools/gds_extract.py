@@ -136,21 +136,25 @@ class _LayerIslands:
     layer: int
     region: db.Region  # merged, disjoint polygons
     polygons: list  # db.Polygon, index = island id
-    index_by_key: dict[str, int] = field(default_factory=dict)
+    index_by_polygon: dict[db.Polygon, int] = field(default_factory=dict)
 
     @classmethod
     def build(cls, layer: int, raw: db.Region) -> _LayerIslands:
         merged = raw.merged()
         polys = list(merged.each())
-        index_by_key = {p.to_s(): i for i, p in enumerate(polys)}
-        return cls(layer=layer, region=merged, polygons=polys, index_by_key=index_by_key)
+        return cls(
+            layer=layer,
+            region=merged,
+            polygons=polys,
+            index_by_polygon={p: i for i, p in enumerate(polys)},
+        )
 
     def query(self, poly) -> list[int]:
         """Island ids whose merged shape touches/overlaps `poly`."""
         q = db.Region()
         q.insert(poly)
         hits = self.region.interacting(q)
-        return [self.index_by_key[p.to_s()] for p in hits.each()]
+        return [self.index_by_polygon[p] for p in hits.each()]
 
 
 def _box_contains(outer, inner) -> bool:
