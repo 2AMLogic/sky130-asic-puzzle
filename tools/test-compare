@@ -3,13 +3,20 @@
 
 Run with no arguments:  `tools/test-compare`  (or `npm test`).
 
-Two families of check:
+Three families of check:
 
 * **Synthetic** — small hand-built netlists covering the cases that are easy to
   get wrong: an automorphic circuit that only a backtracking search can decide,
   a crossed-output pair that has an identical cell histogram and degree sequence
   but is a different circuit, pin-role swaps on a commutative gate, and fill-cell
   count handling.  These need no external files, so they run anywhere.
+* **Seeded mappings** — the matcher driven in-process over a hand-seeded
+  correspondence.  The net-neighbourhood check is a guard the CLI's own
+  propagation never trips (a matched instance's nets are matched before any net
+  is processed), so it is exercised directly: a pre-matched instance whose
+  counterpart sits on a different net at that pin is reported with its cell,
+  pin and both nets, and a fully matched net is validated without a
+  list-membership scan of the pin groups.
 * **Warm-up regression fixtures** — `puzzle/warmup/01_netlist.v` renamed by
   `tools/rename` must compare equivalent, and each of the three mutations must be
   reported as *not* equivalent **and localised** (the failure text has to name
@@ -23,6 +30,8 @@ Exit status: 0 if every check that ran passed, 1 otherwise.
 
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -34,7 +43,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
+import verilog_netlist as vn
 from testutil import PASS, FAIL, SKIP, summarize
+
+loader = importlib.machinery.SourceFileLoader("compare", os.path.join(HERE, "compare"))
+spec = importlib.util.spec_from_loader("compare", loader)
+compare_mod = importlib.util.module_from_spec(spec)
+loader.exec_module(compare_mod)
 
 COMPARE = os.path.join(HERE, "compare")
 RENAME = os.path.join(HERE, "rename")
@@ -200,6 +215,75 @@ def write(tmp: str, name: str, text: str) -> str:
 
 
 # --------------------------------------------------------------------------
+# seeded-mapping fixtures
+# --------------------------------------------------------------------------
+
+
+def build_side(text: str) -> compare_mod.Side:
+    netlist = vn.parse_verilog(text)
+    return compare_mod.Side(netlist, ignore_power=True, fill_prefixes=vn.FILL_PREFIXES)
+
+
+def process_net_seeded(
+    a: str, b: str, pairs: dict[str, str], matcher_cls: type = compare_mod.Matcher
+) -> compare_mod.Mismatch | None:
+    """Map net i0 to itself and the given A -> B instance pairs, then process i0."""
+    st = compare_mod.State()
+    st.net_ab["i0"] = "i0"
+    for ia, ib in pairs.items():
+        st.inst_ab[ia] = ib
+        st.inst_ba[ib] = ia
+    try:
+        matcher_cls(build_side(a), build_side(b)).process_net(st, "i0")
+    except compare_mod.Mismatch as mm:
+        return mm
+    return None
+
+
+NEIGHBOUR_A = module(
+    f" {INV} a0 (.A(i0), .Y(y0));\n"
+    f" {BUF} a1 (.A(i0), .X(y1));\n"
+    f" {INV} a2 (.A(y2), .Y(i0));\n"
+    f" {BUF} a3 (.A(y3), .X(i0));\n",
+    ports="i0",
+    decls=" input i0;\n",
+)
+NEIGHBOUR_B = module(
+    f" {INV} b0 (.A(s0), .Y(i0));\n"
+    f" {BUF} b1 (.A(s1), .X(i0));\n"
+    f" {INV} b2 (.A(i0), .Y(y2));\n"
+    f" {BUF} b3 (.A(i0), .X(y3));\n",
+    ports="i0",
+    decls=" input i0;\n",
+)
+
+FANOUT = 256
+FANOUT_NETLIST = module(
+    "".join(f" {BUF} x{k} (.A(i0), .X(w{k}));\n" for k in range(FANOUT)),
+    ports="i0",
+    decls=" input i0;\n",
+)
+
+
+class ProbedGroup(list):
+    """A pin group that counts the list-membership checks made against it."""
+
+    probes = 0
+
+    def __contains__(self, item):
+        ProbedGroup.probes += 1
+        return super().__contains__(item)
+
+
+class ProbingMatcher(compare_mod.Matcher):
+    """A matcher whose pin groups report list-membership checks."""
+
+    def _group(self, side, net):
+        groups = compare_mod.Matcher._group(side, net)
+        return {key: ProbedGroup(insts) for key, insts in groups.items()}
+
+
+# --------------------------------------------------------------------------
 # checks
 # --------------------------------------------------------------------------
 
@@ -360,6 +444,68 @@ def synthetic_checks(tmp: str) -> None:
     expect("synthetic: JSON netlist form compares against Verilog", code == 0, out)
 
 
+def seeded_checks() -> None:
+    """Drive `Matcher.process_net` over a hand-seeded correspondence.
+
+    NEIGHBOUR_A and NEIGHBOUR_B give net i0 the same pin groups, one instance
+    per group, so only the neighbourhood check can tell the pairs apart: b0 and
+    b1 do sit on i0, but at their output pin, not at the input pin a0 and a1
+    use.
+    """
+    mm = process_net_seeded(NEIGHBOUR_A, NEIGHBOUR_B, {"a0": "b0", "a1": "b1"})
+    if not expect(
+        "seeded: a pre-matched instance whose counterpart is on a different net "
+        "at that pin is a net-neighbourhood-mismatch",
+        mm is not None and mm.kind == "net-neighbourhood-mismatch",
+        f"got {mm.kind if mm else 'no mismatch'}",
+    ):
+        return
+    expect(
+        "seeded: the neighbourhood mismatch names the pair with cell, pin and both nets",
+        mm.detail == {"cell": BUF, "pin": "A", "net in A": "i0", "net in B": "i0"}
+        and "instance 'a1'" in mm.summary
+        and "counterpart 'b1'" in mm.summary,
+        f"detail {mm.detail!r}\nsummary: {mm.summary}",
+    )
+    expect(
+        "seeded: the first off-net pair in traversal order is the one reported",
+        "'a1'" in mm.summary and "'a0'" not in mm.summary,
+        mm.summary,
+    )
+
+    mm = process_net_seeded(NEIGHBOUR_A, NEIGHBOUR_B, {"a1": "b2"})
+    expect(
+        "seeded: a counterpart of another cell type on the net is still a mismatch",
+        mm is not None
+        and mm.kind == "net-neighbourhood-mismatch"
+        and mm.detail == {"cell": BUF, "pin": "A", "net in A": "i0", "net in B": "i0"}
+        and "instance 'a1'" in mm.summary
+        and "counterpart 'b2'" in mm.summary,
+        f"got {mm.kind if mm else 'no mismatch'}",
+    )
+
+    mm = process_net_seeded(NEIGHBOUR_A, NEIGHBOUR_B, {"a0": "b2", "a1": "b3"})
+    expect(
+        "seeded: counterparts on the corresponding net at that pin pass the check",
+        mm is None,
+        f"unexpected {mm.kind}: {mm.summary}" if mm else "",
+    )
+
+    ProbedGroup.probes = 0
+    process_net_seeded(
+        FANOUT_NETLIST,
+        FANOUT_NETLIST,
+        {f"x{k}": f"x{k}" for k in range(FANOUT)},
+        matcher_cls=ProbingMatcher,
+    )
+    expect(
+        "seeded: a fully matched net is validated without a list-membership check "
+        "on the pin groups",
+        ProbedGroup.probes == 0,
+        f"{ProbedGroup.probes} list-membership checks for {FANOUT} matched instances",
+    )
+
+
 MUTATION_EXPECTATIONS = {
     # mutation -> (regex over tools/rename's stderr, what must appear in the report)
     "rewire-pin": r"rewired instance (\S+) pin \.(\S+)",
@@ -438,6 +584,8 @@ def main() -> int:
     print("tools/test-compare — self-test and mutation suite for tools/compare\n")
     with tempfile.TemporaryDirectory(prefix="compare-selftest-") as tmp:
         synthetic_checks(tmp)
+        print()
+        seeded_checks()
         print()
         warmup_checks(tmp)
     print()
