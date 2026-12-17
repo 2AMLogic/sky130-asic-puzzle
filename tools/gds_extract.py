@@ -487,7 +487,7 @@ def extract(layout, source: str, top_name: str | None = None) -> ExtractionResul
 
     instances: list[vn.Instance] = []
     supply_pin_connections: dict[str, int] = {"VPWR": 0, "VGND": 0}
-    net_signal_pins: dict[str, list[tuple[str, str]]] = {}  # net name -> [(inst, pin)]
+    driven_ports: set[str] = set()
     ff_by_family: dict[str, int] = {}
 
     def _instance_name(cell_name: str, inst) -> str:
@@ -543,7 +543,8 @@ def extract(layout, source: str, top_name: str | None = None) -> ExtractionResul
                     uf.union(root_list[0], other)
                 net = _name_for_root(uf.find(root_list[0]))
                 connections[pin_name] = net
-                net_signal_pins.setdefault(net, []).append((name, pin_name))
+                if net in seen_ports and pin_name in vn.DRIVEN_PINS:
+                    driven_ports.add(net)
             instances.append(vn.Instance(name=name, cell=cell_name, connections=connections))
             if cls == InstanceClass.SEQUENTIAL:
                 fam = cell_family(cell_name)
@@ -575,12 +576,7 @@ def extract(layout, source: str, top_name: str | None = None) -> ExtractionResul
     # here cannot cause a false equivalence failure.
     ports: list[vn.Port] = []
     for nm in port_order:
-        pins_on_net = net_signal_pins.get(nm, [])
-        direction = "input"
-        for _inst_name, pin_name in pins_on_net:
-            if pin_name in vn.DRIVEN_PINS:
-                direction = "output"
-                break
+        direction = "output" if nm in driven_ports else "input"
         ports.append(vn.Port(name=nm, direction=direction))
     stats.named_ports = len(ports)
 
