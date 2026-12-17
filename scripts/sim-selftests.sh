@@ -21,6 +21,9 @@
 #                               against the per-cone code it replaced, and
 #                               the gate-list pass count that pins the one
 #                               shared gate-output index)
+#   tools.sim.selftest_sccs   — always (in-memory graphs and inline
+#                               netlists; issue #300: ordered SCCs and
+#                               one sort and one iterator per DFS frame)
 #   tools.sim.selftest_tracediff — always (in-memory VCD documents; issue
 #                               #252: the replay trace diff's held-value
 #                               rules against the comparator that read each
@@ -139,6 +142,8 @@ run_py "tools.sim.selftest_pdk" tools.sim.selftest_pdk
 run_py "tools.sim.selftest_seqmodel" tools.sim.selftest_seqmodel
 
 run_py "tools.sim.selftest_structure" tools.sim.selftest_structure
+
+run_py "tools.sim.selftest_sccs" tools.sim.selftest_sccs
 
 run_py "tools.sim.selftest_tracediff" tools.sim.selftest_tracediff
 

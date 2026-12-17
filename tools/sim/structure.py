@@ -26,6 +26,7 @@ Nothing here simulates or solves; it reads the netlist only.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from tools.sim.seqmodel import Gate, SeqModel
@@ -173,53 +174,49 @@ def _weak_components(
 
 
 def _sccs(names: list[str], succs: dict[str, set[str]]) -> list[list[str]]:
-    """Iterative Tarjan."""
+    """Iterative Tarjan: each frame keeps the one sorted successor list it resumes."""
     index: dict[str, int] = {}
     low: dict[str, int] = {}
     on_stack: dict[str, bool] = {}
     stack: list[str] = []
     result: list[list[str]] = []
     counter = 0
+    work: list[tuple[str, Iterator[str]]] = []
+
+    def enter(v: str) -> None:
+        nonlocal counter
+        index[v] = low[v] = counter
+        counter += 1
+        stack.append(v)
+        on_stack[v] = True
+        work.append((v, iter(sorted(succs[v]))))
 
     for root in names:
         if root in index:
             continue
-        work: list[tuple[str, int]] = [(root, 0)]
+        enter(root)
         while work:
-            v, pos = work[-1]
-            if pos == 0:
-                index[v] = low[v] = counter
-                counter += 1
-                stack.append(v)
-                on_stack[v] = True
-            recursed = False
-            children = sorted(succs[v])
-            while pos < len(children):
-                w = children[pos]
-                pos += 1
+            v, children = work[-1]
+            for w in children:
                 if w not in index:
-                    work[-1] = (v, pos)
-                    work.append((w, 0))
-                    recursed = True
+                    enter(w)
                     break
                 if on_stack.get(w):
                     low[v] = min(low[v], index[w])
-            if recursed:
-                continue
-            work[-1] = (v, pos)
-            if low[v] == index[v]:
-                comp = []
-                while True:
-                    w = stack.pop()
-                    on_stack[w] = False
-                    comp.append(w)
-                    if w == v:
-                        break
-                result.append(sorted(comp))
-            work.pop()
-            if work:
-                u = work[-1][0]
-                low[u] = min(low[u], low[v])
+            else:
+                work.pop()
+                if low[v] == index[v]:
+                    comp = []
+                    while True:
+                        w = stack.pop()
+                        on_stack[w] = False
+                        comp.append(w)
+                        if w == v:
+                            break
+                    result.append(sorted(comp))
+                if work:
+                    u = work[-1][0]
+                    low[u] = min(low[u], low[v])
     return sorted(result, key=len, reverse=True)
 
 
