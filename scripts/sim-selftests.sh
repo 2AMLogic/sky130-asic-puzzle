@@ -16,6 +16,11 @@
 #                               and invalid clocks, and the instance-list
 #                               scan count that pins the one shared
 #                               clock-path index)
+#   tools.sim.selftest_structure — always (models built in memory; issue
+#                               #299: the structural report's fields
+#                               against the per-cone code it replaced, and
+#                               the gate-list pass count that pins the one
+#                               shared gate-output index)
 #   tools.sim.selftest_tracediff — always (in-memory VCD documents; issue
 #                               #252: the replay trace diff's held-value
 #                               rules against the comparator that read each
@@ -132,6 +137,8 @@ echo "prerequisites: iverilog=$HAVE_IV sky130_models=$HAVE_MODELS warmup_netlist
 run_py "tools.sim.selftest_pdk" tools.sim.selftest_pdk
 
 run_py "tools.sim.selftest_seqmodel" tools.sim.selftest_seqmodel
+
+run_py "tools.sim.selftest_structure" tools.sim.selftest_structure
 
 run_py "tools.sim.selftest_tracediff" tools.sim.selftest_tracediff
 
