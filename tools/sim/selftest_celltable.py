@@ -72,15 +72,29 @@ explanatory line when `resolve_sky130_models()` finds none).
 Run it with:
 
     python3 -m tools.sim.selftest_celltable
+
+Both groups run by default.  CI selects each at its own stage so every check
+runs once per job (issue #286): `--only fixture` runs the no-PDK group —
+checks a–b and contracts 1–5 — in the step ahead of PDK provisioning, and
+`--only golden` runs check c alone in the model-gated step, where an
+unresolvable PDK is a failing check rather than a skip because that
+comparison is the whole request.  The gate's `--celltable-golden-only` flag
+(`scripts/sim-selftests.sh`) passes the golden selection through.
+`GroupSelectionTest` pins the selection and both skip behaviours with every
+group runner replaced by a recorder, so it needs no PDK either.
 """
 
 from __future__ import annotations
 
+import argparse
+import contextlib
+import io
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from tools import verilog_netlist as vn
@@ -357,17 +371,29 @@ def _run_fixture_check(checks: list[tuple[str, bool]]) -> None:
         print(f"  expected: {expected}")
 
 
-def _run_golden_check(checks: list[tuple[str, bool]]) -> None:
-    baseline = json.loads(BASELINE.read_text(encoding="utf-8"))
-    cells69 = sorted(json.loads(PINS_EVIDENCE.read_text(encoding="utf-8"))["cells"])
+def _run_golden_check(checks: list[tuple[str, bool]], required: bool = False) -> None:
+    """Compare the resolved install's 69-cell port map with the committed baseline.
+
+    `required` marks a `--only golden` run, where this comparison is the whole
+    request: with no resolvable PDK it records a failing check, where the
+    default run reports a skip — so a run that asks for nothing else cannot
+    pass on a comparison that never happened.  The models are resolved before
+    the baseline is read, so neither path touches the evidence without a PDK.
+    """
     try:
         resolved = resolve_sky130_models()
     except PdkResolutionError as e:
-        print(
-            f"\n[skip] golden 69-cell check — no resolvable sky130 PDK install: {e}\n"
+        detail = (
+            f"no resolvable sky130 PDK install: {e}\n"
             "       (the check needs resolve_sky130_models() to find the behavioural models)"
         )
+        if required:
+            checks.append((f"golden: 69-cell port map compared vs baseline — {detail}", False))
+            return
+        print(f"\n[skip] golden 69-cell check — {detail}")
         return
+    baseline = json.loads(BASELINE.read_text(encoding="utf-8"))
+    cells69 = sorted(json.loads(PINS_EVIDENCE.read_text(encoding="utf-8"))["cells"])
     source = baseline["source"]
     print(f"  baseline: map first parsed from {source['install']} ({source['behavioural_v']})")
     if "version" in source:
@@ -413,29 +439,132 @@ def _run_negative_control(checks: list[tuple[str, bool]]) -> None:
         print(f"  kapwrbuf with the narrow set: {got['sky130_fd_sc_hd__fx_kapwrbuf']}")
 
 
-def main() -> int:
+# --------------------------------------------------------------------------
+# issue #286: the `--only` group selection
+# --------------------------------------------------------------------------
+
+
+class GroupSelectionTest(unittest.TestCase):
+    """`--only` runs one group alone; no argument runs both.
+
+    main() runs here with its three group runners and its unittest run
+    replaced by recorders, so each test asserts which groups an argument
+    reaches — not what they print — on any host, with or without a PDK.
+    """
+
+    FIXTURE = "_run_fixture_check"
+    CONTROL = "_run_negative_control"
+    GOLDEN = "_run_golden_check"
+    CONTRACTS = "contracts"
+
+    def _main_recording(self, argv: list[str]) -> tuple[int, list[str]]:
+        reached: list[str] = []
+
+        def record(name: str, required: bool = False, **_kw) -> None:
+            reached.append(f"{name}(required)" if required else name)
+
+        result = SimpleNamespace(testsRun=0, failures=[], errors=[], wasSuccessful=lambda: True)
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            for name in (self.FIXTURE, self.CONTROL, self.GOLDEN):
+                stack.enter_context(
+                    mock.patch(
+                        f"{__name__}.{name}",
+                        side_effect=lambda _checks, _n=name, **kw: record(_n, **kw),
+                    )
+                )
+            runner = SimpleNamespace(run=lambda _suite: reached.append(self.CONTRACTS) or result)
+            stack.enter_context(mock.patch.object(unittest, "TextTestRunner", return_value=runner))
+            rc = main(argv)
+        return rc, reached
+
+    def test_no_argument_runs_both_groups(self):
+        rc, reached = self._main_recording([])
+        self.assertEqual(
+            (rc, reached), (0, [self.FIXTURE, self.CONTROL, self.GOLDEN, self.CONTRACTS])
+        )
+
+    def test_only_fixture_never_reaches_the_golden_check(self):
+        rc, reached = self._main_recording(["--only", "fixture"])
+        self.assertEqual((rc, reached), (0, [self.FIXTURE, self.CONTROL, self.CONTRACTS]))
+
+    def test_only_golden_runs_the_golden_check_alone(self):
+        rc, reached = self._main_recording(["--only", "golden"])
+        self.assertEqual((rc, reached), (0, [f"{self.GOLDEN}(required)"]))
+
+    def _no_pdk(self):
+        return mock.patch(
+            f"{__name__}.resolve_sky130_models",
+            side_effect=PdkResolutionError("no install (GroupSelectionTest)"),
+        )
+
+    def test_default_golden_check_skips_when_no_pdk_resolves(self):
+        checks: list[tuple[str, bool]] = []
+        with self._no_pdk(), contextlib.redirect_stdout(io.StringIO()) as out:
+            _run_golden_check(checks)
+        self.assertEqual(checks, [])
+        self.assertIn("[skip] golden 69-cell check", out.getvalue())
+
+    def test_required_golden_check_fails_when_no_pdk_resolves(self):
+        checks: list[tuple[str, bool]] = []
+        with self._no_pdk(), contextlib.redirect_stdout(io.StringIO()) as out:
+            _run_golden_check(checks, required=True)
+        self.assertEqual([ok for _, ok in checks], [False])
+        self.assertIn("no resolvable sky130 PDK install", checks[0][0])
+        self.assertNotIn("[skip]", out.getvalue())
+
+
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="python3 -m tools.sim.selftest_celltable",
+        description=(
+            "Self-test celltable.py's port-direction parsing and supply-pin filter. "
+            "With no argument both groups run."
+        ),
+    )
+    parser.add_argument(
+        "--only",
+        choices=("fixture", "golden"),
+        help=(
+            "run one group alone: 'fixture' is the no-PDK group (the synthetic fixture, the "
+            "negative control and the declaration contracts); 'golden' is the 69-cell comparison "
+            "against the committed baseline, which fails rather than skips when no sky130 PDK "
+            "resolves"
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    run_fixture = args.only in (None, "fixture")
+    run_golden = args.only in (None, "golden")
     print("== tools/sim celltable self-test: port directions + supply-pin filter ==")
     checks: list[tuple[str, bool]] = []
 
-    print("\n== [fixture] synthetic model slice, no PDK needed ==")
-    _run_fixture_check(checks)
+    if run_fixture:
+        print("\n== [fixture] synthetic model slice, no PDK needed ==")
+        _run_fixture_check(checks)
 
-    print("\n== [control] pre-#106 narrow set keeps KAPWR on the same fixture ==")
-    _run_negative_control(checks)
+        print("\n== [control] pre-#106 narrow set keeps KAPWR on the same fixture ==")
+        _run_negative_control(checks)
 
-    print("\n== [golden] 69-cell port map vs the committed baseline ==")
-    _run_golden_check(checks)
+    if run_golden:
+        print("\n== [golden] 69-cell port map vs the committed baseline ==")
+        _run_golden_check(checks, required=args.only == "golden")
 
     rc_checks = report_checks(checks)
 
-    print("\n== [contracts] declaration-style unittest suite ==")
-    suite = unittest.TestLoader().loadTestsFromModule(sys.modules[__name__])
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    rc_contracts = 0 if result.wasSuccessful() else 1
-    print(
-        f"\nCONTRACT SELF-TEST {'PASS' if rc_contracts == 0 else 'FAIL'} "
-        f"({result.testsRun} tests, {len(result.failures) + len(result.errors)} not passed)"
-    )
+    rc_contracts = 0
+    if run_fixture:
+        print("\n== [contracts] declaration-style and group-selection unittest suite ==")
+        suite = unittest.TestLoader().loadTestsFromModule(sys.modules[__name__])
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        rc_contracts = 0 if result.wasSuccessful() else 1
+        print(
+            f"\nCONTRACT SELF-TEST {'PASS' if rc_contracts == 0 else 'FAIL'} "
+            f"({result.testsRun} tests, {len(result.failures) + len(result.errors)} not passed)"
+        )
 
     return rc_checks | rc_contracts
 
