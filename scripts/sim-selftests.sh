@@ -176,10 +176,23 @@ fi
 #    and run_py records any non-zero exit as FAIL — so an unguarded run
 #    would turn a green suite on a python-sat-less host into a hard failure.
 solve_missing=""
-if [ "$HAVE_IV" -eq 0 ]; then solve_missing="iverilog"; fi
-if [ "$HAVE_MODELS" -eq 0 ]; then solve_missing="${solve_missing:+$solve_missing, }resolvable sky130 models"; fi
+missing=""
+if [ "$HAVE_IV" -eq 0 ]; then
+  item="iverilog"
+  solve_missing="${solve_missing:+$solve_missing, }$item"
+  missing="${missing:+$missing, }$item"
+fi
+if [ "$HAVE_MODELS" -eq 0 ]; then
+  item="resolvable sky130 models"
+  solve_missing="${solve_missing:+$solve_missing, }$item"
+  missing="${missing:+$missing, }$item"
+fi
 if [ "$HAVE_NETLIST" -eq 0 ]; then solve_missing="${solve_missing:+$solve_missing, }$NETLIST"; fi
-if [ "$HAVE_PYSAT" -eq 0 ]; then solve_missing="${solve_missing:+$solve_missing, }python-sat"; fi
+if [ "$HAVE_PYSAT" -eq 0 ]; then
+  item="python-sat"
+  solve_missing="${solve_missing:+$solve_missing, }$item"
+  missing="${missing:+$missing, }$item"
+fi
 if [ -z "$solve_missing" ]; then
   run_py "tools.sim.selftest_solve" tools.sim.selftest_solve
 else
@@ -189,10 +202,6 @@ fi
 # --require-pdk (CI): a missing iverilog, models or python-sat must fail the
 # run, not skip it — a gate that cannot run must never look like one that
 # passed.
-missing=""
-if [ "$HAVE_IV" -eq 0 ]; then missing="iverilog"; fi
-if [ "$HAVE_MODELS" -eq 0 ]; then missing="${missing:+$missing, }resolvable sky130 models"; fi
-if [ "$HAVE_PYSAT" -eq 0 ]; then missing="${missing:+$missing, }python-sat"; fi
 if [ "$REQUIRE_PDK" -eq 1 ] && [ -n "$missing" ]; then
   echo "FAILED — --require-pdk was given, but missing: $missing." >&2
   exit 1
