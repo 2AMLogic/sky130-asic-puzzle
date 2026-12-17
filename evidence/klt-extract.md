@@ -138,3 +138,134 @@ nothing was filed upstream and `evidence/upstream.md` is unchanged. Live CI
 verification not performed at recording time: the first CI run on the PR
 carrying the pin bump is the evidence; this entry is amended by a later run if
 CI differs.
+
+## Run 5 — 2026-12-17
+
+**The layout supports the join at `a31oi_2.A1`.** Two routes land on separate
+local-interconnect (LI) pads. Inside the cell, contacts connect both pads to
+one polysilicon conductor. The reference extractor starts at LI and misses
+that path. This revises Run 1’s interpretation of the two-load net at this site.
+
+### Extraction and warm-up control
+
+Canary `6ee49c3f7b67`, layout `ffd53e0ba24e`, KLayout 0.30.14 throughout.
+For each row I ran the following from the repo root with that build’s `klt`
+on `PATH`. The raw count comes from `klt`. The signal-net count and verdict
+come from the graph comparison.
+
+```sh
+klt extract puzzle/puzzle.gds --deck sky130 --abstract-cells 'sky130_fd_sc_hd__*' -o build/check.sp
+tools/klt-extract --from-spice build/check.sp -o build/check.v
+tools/compare build/check.v evidence/puzzle-extracted.v
+tools/floating-nets build/check.v
+```
+
+| klt build | Raw nets | Signal nets | Comparison with reference | Undriven nets with loads |
+|---|---:|---:|---|---:|
+| 0.9.2 (CI release) | 868 | 739 | EQUIVALENT | 1 (two loads) |
+| `262c5454952a` (parent) | 868 | 739 | EQUIVALENT | 1 (two loads) |
+| `9edf835f5ac6` (first affected, #6742 pad join) | 867 | 738 | NOT EQUIVALENT | 0 |
+| `0.10.6.dev130+gbd2c51c51fe4` | 867 | 738 | NOT EQUIVALENT | 0 |
+
+The first affected and development builds both printed the same diagnostic:
+
+```text
+--abstract-cells joined routed pads of the same pin: sky130_fd_sc_hd__a31oi_2_0.A1: $840 and $788
+```
+
+Identify the nets by their endpoints. In the reference, `net_00575` feeds
+`a31oi_2.A1` and `a311o_2.A1`. Separately, `and2_2.X` drives `nor3_2.C`
+on `net_00557`. In the development output all four pins share one net.
+`tools/compare` reports `net-correspondence-conflict` at `a31oi_2.A1` with
+728 signal cells on each side. The anonymous numbers in the warning are run-specific.
+
+I also ran `scripts/puzzle-regression.sh --no-fetch --require-klt` and
+`scripts/warmup-regression.sh --no-fetch --require-klt` with 0.9.2 and
+`bd2c51c51fe4`. The puzzle gate passed with 0.9.2 and exited 1 at step 5
+on the development build. Both warm-up runs matched the published netlist
+(79 signal cells, 84 nets) and rejected the dropped-instance mutation.
+
+### Contact trace at the disputed input
+
+Coordinates are in µm in the top cell. At `a31oi_2_172770_89520` the four
+`A1` markers (67/16) sit on one LI rectangle (67/20), from (174.895, 90.865)
+to (175.605, 91.485). A separate, unlabelled LI rectangle lies 0.240 µm to
+its left. Each route has a landing on its own pad:
+
+| Route in the reference | External landing | Connection inside the cell |
+|---|---|---|
+| Two `A1` loads | Met1 reaches labelled LI through an mcon (67/44) centred at (175.490, 90.950). | Two licons (66/44), centred at (174.980, 91.320) and (175.410, 91.320), connect this LI to poly (66/20). |
+| `and2_2.X` to `nor3_2.C` | Met2 reaches the unlabelled LI through via1 (68/44), met1 and mcon at (174.570, 91.290). | A licon centred at (174.570, 91.320) lands on the **same continuous poly polygon**. |
+
+I checked the four endpoints independently of `klt`’s pin resolution. In
+KLayout I flattened the full top cell’s drawing layers (datatype 20) and
+connected adjacent layers through their cuts (datatype 44) with
+`LayoutToNetlist`. The LI probe points for `and2_2.X`, `nor3_2.C`,
+`a31oi_2.A1` and `a311o_2.A1` were respectively (169.050, 86.190),
+(175.465, 96.730), (175.005, 90.950) and (179.165, 91.290).
+
+| Conductor stack and in-memory control | Components among those four probes |
+|---|---|
+| LI through met5 (67–72) | Two pairs, exactly as in the reference |
+| Add poly and licon (66/20 and 66/44) | All four pins together |
+| Omit only the unlabelled pad’s licon from the full stack | Two pairs again |
+| Restore that licon and omit only the mcon on that pad | Two pairs again |
+
+<details>
+<summary>Reproduce the four connectivity checks with the KLayout Python wheel</summary>
+
+Run from the repo root after fetching the layout. Coordinates below are in
+integer database units (1 nm).
+
+```python
+import klayout.db as db
+
+layout = db.Layout()
+layout.read("puzzle/puzzle.gds")
+top = layout.top_cell()
+probes = [(169050, 86190), (175465, 96730), (175005, 90950), (179165, 91290)]
+
+def components(first_layer, omit=None):
+    tracer = db.LayoutToNetlist("trace", layout.dbu)
+    metal = {}
+    for layer in range(first_layer, 73):
+        shapes = top.begin_shapes_rec(layout.layer(layer, 20))
+        metal[layer] = db.Region(shapes).merged()
+        tracer.register(metal[layer], f"draw{layer}")
+        tracer.connect(metal[layer])
+    for layer in range(first_layer, 72):
+        cuts = db.Region(top.begin_shapes_rec(layout.layer(layer, 44))).merged()
+        if omit and layer == omit[0]:
+            x, y = omit[1:]
+            cut = cuts.interacting(db.Region(db.Box(x-1, y-1, x+1, y+1)))
+            assert cut.size() == 1
+            cuts -= cut
+        tracer.register(cuts, f"cut{layer}")
+        tracer.connect(cuts)
+        tracer.connect(metal[layer], cuts)
+        tracer.connect(cuts, metal[layer + 1])
+    tracer.extract_netlist()
+    ids = [tracer.probe_net(metal[67], db.Point(*xy)).cluster_id for xy in probes]
+    return [ids.index(net) for net in ids]  # First probe on each component.
+
+assert components(67) == [0, 0, 2, 2]
+assert components(66) == [0, 0, 0, 0]
+assert components(66, (66, 174570, 91320)) == [0, 0, 2, 2]
+assert components(66, (67, 174570, 91290)) == [0, 0, 2, 2]
+```
+
+</details>
+
+### Pin and reference recommendation
+
+Keep CI at `klayout-tools==0.9.2` / `klayout==0.30.13` for this investigation.
+Before moving the pin, update the reference extractor to account for proven
+cell-internal pin connections, and re-evaluate the golden netlist and
+floating-net expectation against this trace. Any change to the extractor or
+pin should cite these contacts and rerun both regressions with the graph
+comparison and mutation checks enabled.
+
+The existing upstream report proposes keeping these routes separate. I posted
+the contact trace and a synthetic two-pad control there. On the synthetic
+layout the development build joins the tips with both licons present and
+separates them when one is removed. [Upstream results and reproducer](https://github.com/2AMLogic/klayout-tools/issues/9968#issuecomment-7803205397)
