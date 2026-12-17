@@ -9,9 +9,9 @@
 #
 # With no arguments, rewrites evidence/warmup-klt-lvs-{01,02}.json with the
 # klt lvs envelopes (reference-side net/instance names elided). Each report is
-# staged under build/ by the shared runner scripts/lib/klt-lvs-report.sh and
-# installed only once it has been summarised and elided, so a request that
-# produces no report leaves the committed envelope untouched (issue #253). The
+# staged privately under build/ by scripts/lib/klt-lvs-report.sh and atomically
+# installed after summarisation and elision, so a request that produces no
+# report leaves the committed envelope untouched (issue #253). The
 # pinned verdicts live separately in evidence/warmup-klt-lvs-expected.json.
 # `--check-only` re-extracts and runs the cheap `klt lvs --check` on the
 # COMMITTED envelopes without rewriting them (CI, #159).
@@ -42,8 +42,8 @@
 # value with its direction. Any move fails, including 02 turning into a match:
 # that is a stale pin to promote after the upstream fix, not a pass. Any other
 # klt exit -- its clean error (1) or a crash -- is a hard error that propagates
-# the code with the reference named and leaves the committed envelopes as they
-# were.
+# the code with the reference named and leaves that reference's envelope as it
+# was.
 set -euo pipefail
 
 if (( $# > 0 )) && [[ $# != 1 || $1 != --check-only ]]; then
@@ -91,19 +91,23 @@ if (( $# == 1 )); then
   exit 0
 fi
 
-for ref in 01:01_netlist 02:02_netlist_with_power_rails; do
-  tag="${ref%%:*}"; name="${ref#*:}"
-  out="evidence/warmup-klt-lvs-$tag.json"
-  # Written under build/ first so a request that produces no report leaves the
-  # committed envelope untouched (issue #253).
-  staged="$BUILD/warmup-klt-lvs-$tag.json"
-  rc=0
+record_report() (
+  local tag="$1" name="$2"
+  local out="evidence/warmup-klt-lvs-$tag.json"
+  local staged publish_dir='' redacted rc=0
+  staged="$(mktemp "$BUILD/warmup-klt-lvs-$tag.XXXXXX")"
+  trap 'rm -f -- "$staged"; [ -z "$publish_dir" ] || rm -rf -- "$publish_dir"' EXIT
   run_lvs "$WARMUP/$name.v" "$staged" "$name" || rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "warmup-klt-lvs: nothing installed to $out" >&2
     exit "$rc"
   fi
-  python3 -I - "$staged" <<'PY'
+
+  # Write the redacted report on the destination filesystem so publication
+  # can replace the previous report in a single rename.
+  publish_dir="$(mktemp -d evidence/.warmup-klt-lvs.XXXXXX)"
+  redacted="$publish_dir/${out##*/}"
+  python3 -I - "$staged" > "$redacted" <<'PY'
 import json, sys
 path = sys.argv[1]
 d = json.load(open(path))
@@ -114,12 +118,14 @@ d.pop("net_correspondence", None)
 for m in d["mismatches"]:
     if isinstance(m.get("instance"), dict) and m["instance"].get("reference"):
         m["instance"]["reference"] = "<elided>"
-with open(path, "w") as f:
-    json.dump(d, f, indent=2)
-    f.write("\n")
+json.dump(d, sys.stdout, indent=2)
+sys.stdout.write("\n")
 PY
-  cp "$staged" "$out"
-done
+  mv -f -- "$redacted" "$out"
+)
+
+record_report 01 01_netlist
+record_report 02 02_netlist_with_power_rails
 
 # Verdict gate (#158): both envelopes exist now, so compare them against the
 # pinned expectations before exiting -- a completed run that moved either

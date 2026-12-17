@@ -18,7 +18,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-scratch="$(mktemp -d)"
+# The PATH and verdict doubles must be executable even when /tmp is noexec.
+mkdir -p build
+scratch="$(mktemp -d "$ROOT/build/klt-lvs-report-test.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
 
 fail=0
@@ -112,14 +114,19 @@ answer() {
   if [ "$#" -ge 3 ]; then cp "$3" "$case_dir/report-$1"; fi
 }
 
-# run_script <script> [<arg>...]: runs it in the scratch repo, from outside
-# the repo, with the double on PATH; sets CASE_RC, CASE_OUT and CASE_ERR.
-run_script() {
+# invoke_script <script> [<arg>...]: run from outside the scratch repo.
+invoke_script() (
   local script="$1"
   shift
+  cd "$scratch" || exit
+  export PATH="$scratch/bin:$PATH" KLT_DOUBLE="$case_dir" KLT_DOUBLE_PDK="$pdk" PDK=sky130A
+  bash "$repo/scripts/$script" "$@"
+)
+
+# run_script <script> [<arg>...]: sets CASE_RC, CASE_OUT and CASE_ERR.
+run_script() {
   local rc=0
-  (cd "$scratch" && PATH="$scratch/bin:$PATH" KLT_DOUBLE="$case_dir" KLT_DOUBLE_PDK="$pdk" \
-    bash "$repo/scripts/$script" "$@" >"$scratch/out" 2>"$scratch/err") || rc=$?
+  invoke_script "$@" >"$scratch/out" 2>"$scratch/err" || rc=$?
   CASE_RC=$rc
   CASE_OUT="$(cat "$scratch/out")"
   CASE_ERR="$(cat "$scratch/err")"
@@ -284,6 +291,68 @@ if [ "$CASE_RC" -eq 0 ] \
   pass "warm-up --check-only re-checks both committed envelopes without rewriting"
 else
   err "warm-up --check-only (rc=$CASE_RC, stdout=$CASE_OUT, stderr=$CASE_ERR)"
+fi
+
+# 7. Pause a successful recording after redaction and before publication.
+#    Run a second recording that fails on 01, then resume the first and
+#    compare the installed bytes with its completed report from the pause.
+new_case
+answer 01_netlist 0 "$scratch/match.json"
+answer 02_netlist_with_power_rails 3 "$scratch/mismatch.json"
+export KLT_REAL_CP KLT_REAL_MV
+KLT_REAL_CP="$(command -v cp)"
+KLT_REAL_MV="$(command -v mv)"
+cat > "$scratch/bin/mv" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ -n "${KLT_PUBLISH_PAUSE:-}" ] && [ "${!#}" = evidence/warmup-klt-lvs-01.json ]; then
+  "$KLT_REAL_CP" "${@: -2:1}" "$KLT_PUBLISH_PAUSE/expected"
+  : > "$KLT_PUBLISH_PAUSE/ready"
+  for ((attempt = 0; attempt < 200; attempt++)); do
+    if [ -e "$KLT_PUBLISH_PAUSE/resume" ]; then break; fi
+    sleep 0.05
+  done
+  [ -e "$KLT_PUBLISH_PAUSE/resume" ] || { echo "publication pause timed out" >&2; exit 1; }
+fi
+case "${0##*/}" in
+  cp) exec "$KLT_REAL_CP" "$@" ;;
+  mv) exec "$KLT_REAL_MV" "$@" ;;
+esac
+EOF
+chmod +x "$scratch/bin/mv"
+# Also intercept the old publication command so this case reproduces the race.
+ln "$scratch/bin/mv" "$scratch/bin/cp"
+KLT_PUBLISH_PAUSE="$case_dir" invoke_script warmup-klt-lvs.sh >/dev/null 2>"$scratch/first-err" &
+first_pid=$!
+first_case="$case_dir"
+for ((attempt = 0; attempt < 200; attempt++)); do
+  if [ -e "$first_case/ready" ]; then break; fi
+  sleep 0.05
+done
+
+case_dir="$scratch/second-case"
+mkdir "$case_dir"
+answer 01_netlist 1
+overlap_ok=0
+if [ -e "$first_case/ready" ]; then
+  run_script warmup-klt-lvs.sh
+  if [ "$CASE_RC" -eq 1 ] && grep -q 'rc=1' <<<"$CASE_ERR" \
+      && intact evidence/warmup-klt-lvs-01.json && gate_not_reached; then
+    overlap_ok=1
+  fi
+fi
+: > "$first_case/resume"
+first_rc=0
+wait "$first_pid" || first_rc=$?
+case_dir="$first_case"
+if [ "$overlap_ok" -eq 1 ] && [ "$first_rc" -eq 0 ] \
+    && cmp "$first_case/expected" "$repo/evidence/warmup-klt-lvs-01.json" \
+    && elided evidence/warmup-klt-lvs-01.json \
+    && gate_reached evidence/warmup-klt-lvs-expected.json \
+      01:evidence/warmup-klt-lvs-01.json 02:evidence/warmup-klt-lvs-02.json; then
+  pass "a failed overlapping warm-up leaves the first run's redacted report intact"
+else
+  err "overlapping warm-up (first rc=$first_rc, stderr=$(cat "$scratch/first-err"))"
 fi
 
 echo "------------------------------------------------------------"
