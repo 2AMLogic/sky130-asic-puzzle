@@ -3,6 +3,17 @@
 
 Run with no arguments:  `tools/test-inventory`
 
+    tools/test-inventory --layout warmup
+    tools/test-inventory --layout puzzle
+
+`--layout` narrows the real-file smoke test to one layout: `warmup` runs
+only the `04_final.gds` counts, `puzzle` only the `puzzle.gds` counts. The
+synthetic and CLI failure checks run in every mode, and with no argument
+both layouts run (`npm test`). `scripts/warmup-regression.sh` selects
+`warmup` and `scripts/puzzle-regression.sh` selects `puzzle`, so a damaged
+`puzzle/puzzle.gds` fails the puzzle regression and leaves the warm-up
+regression green (issue #238).
+
 Three families of check:
 
 * **Synthetic** -- a tiny in-memory GDS layout built with KLayout's own API
@@ -13,9 +24,11 @@ Three families of check:
 * **Real-file smoke test** -- `tools/inventory` against
   `puzzle/warmup/04_final.gds` and `puzzle/puzzle.gds`, checked against the
   exact counts recorded in `README.md` / `spec/puzzle.md` (issue #1's
-  acceptance criteria). `puzzle/` is gitignored, so these are SKIPPED with a
-  pointer to `scripts/fetch-puzzle.sh` when the files are not present --
-  reported as SKIP, never silently passed.
+  acceptance criteria). `puzzle/` is gitignored, so with no `--layout` these
+  are SKIPPED with a pointer to `scripts/fetch-puzzle.sh` when the files are
+  not present -- reported as SKIP, never silently passed. The layout
+  `--layout` names is required instead: absent, the run fails, because the
+  caller asked for exactly its assertions.
 * **CLI GDS-open failure paths** -- `tools/inventory` against a nonexistent
   path and against an existing non-GDS file: each must exit 2 with
   `tools/inventory: no such file: ...` / `tools/inventory: could not read ...`
@@ -26,11 +39,13 @@ Both families are also SKIPPED, loudly, if no interpreter with an importable
 `klayout` module can be found (`tools/klayout_env.py`) -- this test needs
 `klayout.db` to build/read a layout at all.
 
-Exit status: 0 if every check that ran passed, 1 otherwise.
+Exit status: 0 if every check that ran passed, 1 otherwise -- including a
+`--layout` run whose selected file is absent.
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 import subprocess
 import sys
@@ -39,7 +54,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
-from testutil import SKIP, check_cli_open_failures, make_tracker, require_klayout, skip_all_no_klayout, summarize
+from testutil import FAIL, SKIP, check_cli_open_failures, make_tracker, require_klayout, skip_all_no_klayout, summarize
 
 INVENTORY = os.path.join(HERE, "inventory")
 WARMUP_GDS = os.path.join(ROOT, "puzzle", "warmup", "04_final.gds")
@@ -152,9 +167,10 @@ def _run_inventory(gds_path: str) -> dict:
     return json.loads(proc.stdout)
 
 
-def test_warmup_counts() -> None:
+def test_warmup_counts(required: bool = False) -> None:
     if not os.path.isfile(WARMUP_GDS):
-        record("warmup counts", SKIP, "puzzle/warmup/04_final.gds missing -- run scripts/fetch-puzzle.sh")
+        missing = "puzzle/warmup/04_final.gds missing -- run scripts/fetch-puzzle.sh"
+        record("warmup counts", FAIL if required else SKIP, missing)
         return
     result = _run_inventory(WARMUP_GDS)
     check("warmup: total instances == 1099", result["total_instances"] == 1099, str(result["total_instances"]))
@@ -173,9 +189,10 @@ def test_warmup_counts() -> None:
     )
 
 
-def test_puzzle_counts() -> None:
+def test_puzzle_counts(required: bool = False) -> None:
     if not os.path.isfile(PUZZLE_GDS):
-        record("puzzle counts", SKIP, "puzzle/puzzle.gds missing -- run scripts/fetch-puzzle.sh")
+        missing = "puzzle/puzzle.gds missing -- run scripts/fetch-puzzle.sh"
+        record("puzzle counts", FAIL if required else SKIP, missing)
         return
     result = _run_inventory(PUZZLE_GDS)
     check("puzzle: total instances == 9875", result["total_instances"] == 9875, str(result["total_instances"]))
@@ -212,7 +229,22 @@ def test_cli_open_failures() -> None:
     check_cli_open_failures(check, INVENTORY, "tools/inventory", "test-inventory-open-fail-")
 
 
-def main() -> int:
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="tools/test-inventory",
+        description="Self-test for tools/gds_inventory.py (classification + census).",
+    )
+    parser.add_argument(
+        "--layout",
+        choices=("all", "warmup", "puzzle"),
+        default="all",
+        help="real-file smoke test to run: warm-up only, puzzle only, or both (default)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
     print("tools/test-inventory")
     print("=" * 60)
 
@@ -222,11 +254,13 @@ def main() -> int:
     print("\n1. Synthetic classification + census")
     test_synthetic_classification()
 
-    print("\n2. Real-file smoke test (warm-up)")
-    test_warmup_counts()
+    if args.layout != "puzzle":
+        print("\n2. Real-file smoke test (warm-up)")
+        test_warmup_counts(required=args.layout == "warmup")
 
-    print("\n3. Real-file smoke test (puzzle)")
-    test_puzzle_counts()
+    if args.layout != "warmup":
+        print("\n3. Real-file smoke test (puzzle)")
+        test_puzzle_counts(required=args.layout == "puzzle")
 
     print("\n4. CLI GDS-open failure paths (no such file / could not read)")
     test_cli_open_failures()

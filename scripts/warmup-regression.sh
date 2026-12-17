@@ -22,9 +22,11 @@
 #      equivalent" AND localises the damage.
 #   2. The inventory/pins layer's own correctness — tools/test-inventory and
 #      tools/test-pins (issue #10), covering GDS cell classification and
-#      label-to-shape pin association. Their real-file smoke-test sections
-#      run for free here since fetch-puzzle.sh has already populated puzzle/
-#      by this point.
+#      label-to-shape pin association. Both run with --layout warmup (issue
+#      #238): their synthetic, warm-up and CLI failure checks run here, and
+#      their full-layout (puzzle.gds) assertions run in
+#      scripts/puzzle-regression.sh, so a damaged puzzle.gds cannot redden
+#      the warm-up. With no argument (npm test) each self-test does both.
 #   3. The end-to-end gate — extract 04_final.gds with tools/extract and feed
 #      its output straight into tools/compare against 01_netlist.v. A missing
 #      or broken extractor is a hard failure.
@@ -82,14 +84,14 @@ hr
 "$ROOT/tools/test-compare"
 
 echo
-echo "2. Inventory self-test (GDS cell classification)"
+echo "2. Inventory self-test (GDS cell classification; warm-up layout only)"
 hr
-"$ROOT/tools/test-inventory"
+"$ROOT/tools/test-inventory" --layout warmup
 
 echo
-echo "3. Pins self-test (label-to-shape association)"
+echo "3. Pins self-test (label-to-shape association; warm-up layout only)"
 hr
-"$ROOT/tools/test-pins"
+"$ROOT/tools/test-pins" --layout warmup
 
 echo
 echo "4. End-to-end: 04_final.gds -> extract -> compare against 01_netlist.v"

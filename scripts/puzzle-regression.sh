@@ -16,6 +16,13 @@
 # smoke test's checks pass; any failed self-test exits non-zero, and `set -e`
 # ends this script before step 2 runs.
 #
+# Steps 3 and 4 run tools/test-inventory and tools/test-pins with --layout
+# puzzle (issue #238): the full layout's instance counts and the 69-cell
+# zero-unresolved-pins check (issue #10's coverage). Their warm-up, synthetic
+# and CLI failure checks run in scripts/warmup-regression.sh instead, so a
+# damaged puzzle.gds fails here and leaves the warm-up regression green
+# (CLAUDE.md §4).
+#
 # Also asserts the floating-net invariant (exactly one non-port net with loads
 # and no driver, in each netlist) and runs one mutation check (a dropped
 # instance must be rejected). All outputs go to build/ (gitignored); nothing
@@ -81,16 +88,22 @@ echo; echo "2. compare step 1's build/puzzle-extract.v against evidence/puzzle-e
 "$ROOT/tools/compare" "$BUILD/puzzle-extract.v" "$GOLDEN"
 "$ROOT/tools/floating-nets" "$BUILD/puzzle-extract.v"
 
+echo; echo "3. Inventory self-test, full layout only (GDS cell classification)"; hr
+"$ROOT/tools/test-inventory" --layout puzzle
+
+echo; echo "4. Pins self-test, full layout only (label-to-shape association)"; hr
+"$ROOT/tools/test-pins" --layout puzzle
+
 KLT_RESULT="SKIPPED (klt not on PATH)"
 if command -v klt >/dev/null 2>&1; then
-  echo; echo "3. klt extract --abstract-cells -> compare against evidence/puzzle-extracted.v"; hr
+  echo; echo "5. klt extract --abstract-cells -> compare against evidence/puzzle-extracted.v"; hr
   echo "klt: $(klt --version)"
   "$ROOT/tools/klt-extract" "$LAYOUT" -o "$BUILD/puzzle-klt.v"
   "$ROOT/tools/compare" "$BUILD/puzzle-klt.v" "$GOLDEN"
   "$ROOT/tools/floating-nets" "$BUILD/puzzle-klt.v"
   KLT_RESULT="PASSED (equivalent to puzzle-extracted.v)"
 
-  echo; echo "4. Mutation check: a dropped instance must be rejected"; hr
+  echo; echo "6. Mutation check: a dropped instance must be rejected"; hr
   check_extraction_mutation "$BUILD/puzzle-klt.v" "$BUILD/puzzle-klt-mutated.v" "$GOLDEN"
 fi
 
