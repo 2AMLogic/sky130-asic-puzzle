@@ -269,3 +269,128 @@ The existing upstream report proposes keeping these routes separate. I posted
 the contact trace and a synthetic two-pad control there. On the synthetic
 layout the development build joins the tips with both licons present and
 separates them when one is removed. [Upstream results and reproducer](https://github.com/2AMLogic/klayout-tools/issues/9968#issuecomment-7803205397)
+
+## Run 6 — 2026-12-17
+
+**The reference extractor accounts for contacted internal pads, the golden is
+regenerated from it, and the CI pin moves with it.** This is the follow-up Run 5
+asked for. Canary `0118e514deed` plus this change, and every command below
+repeated on `4977104b5f56` plus this change after the pre-push sync, with the
+same results; layout `ffd53e0ba24e`, KLayout 0.30.13 in the throwaway
+environments and 0.30.14 under the host build's own interpreter.
+
+### The reference extractor
+
+`tools/gds_extract.py` now extends a signal pin with the `li1` pads that
+cell-internal poly contacts to it (`_add_contacted_pads`). The rule is scoped
+to a pin: poly is followed from the pin's own `li1` islands through `licon`
+(66/44) contacts, pad to pad, and never into an `li1` island another pin
+anchors.
+
+Putting poly and licon into the global conductor stack was tried first and is
+wrong. It gives the puzzle 728 nets, not 738: `sky130_fd_sc_hd__conb_1` ties
+`HI` to the `VPWR` rail and `LO` to `VGND` through a poly strap, so all six
+instances' `HI` and `LO` nets were absorbed into the supply rails. The same
+stack on `a31oi_2.A1` is the join Run 5 traced, so the difference between the
+two cells is not geometric by itself: it is that one pad belongs to no other
+pin and the other belongs to a supply pin.
+
+One net is merged on `puzzle.gds`, pin for pin and nothing else: every pin of
+all 1,618 instances maps from exactly one previous net to one new net, no net
+splits, and the only merge is `net_00557` with `net_00575`, the four endpoints
+of Run 5. `warmup/04_final.gds` is unchanged against `01_netlist.v`.
+
+Generated net names are now assigned after the last union rather than at a
+pin's first touch. A pin whose pads land on two nets joins them, and naming at
+first touch left one physical net under two names whenever the second pad's
+net had been named already; `tools/test-extract` caught it on a synthetic
+layout. Warm-up numbering stays the same. In the puzzle, the merged net keeps
+`net_00557` and the nets following the old `net_00575` shift down by one.
+
+`tools/test-extract` covers the join in two places, and both failed on the
+previous extractor:
+
+- **Synthetic.** A one-pin cell reaches an unlabelled pad through one poly
+  strap, with a route landed on that pad. Driver, pin and load share one net.
+  Three controls must not join: the pad's licon removed, the route's mcon
+  onto the pad removed, and the pad tied to a `VPWR` rail inside the cell.
+- **The layout.** The four Run 5 endpoints, found by their probe points, share
+  one net in the netlist the CLI writes. Removing the unlabelled pad's licon
+  (`66/44` at 174.570, 91.320 µm) or its mcon (`67/44` at 174.570, 91.290 µm)
+  in memory restores the previous two pairs: `and2_2.X` with `nor3_2.C`, and
+  `a31oi_2.A1` with `a311o_2.A1`. The mcon is drawn by a `VIA_L1M1_PR_MR`
+  definition placed 2,696 times, so the control re-points that one instance
+  at a private copy of the definition.
+
+### The regenerated golden
+
+```sh
+./tools/extract puzzle/puzzle.gds -o evidence/puzzle-extracted.v \
+    --json evidence/puzzle-netlist.json --stats
+```
+
+738 emitted signal instances, 890 fill, 92 flip-flops (84 `dfrtp`, 4 `dfstp`,
+4 `dfxtp`), **738 nets**, 13 named ports. Every other line of the report is the
+one `evidence/extraction-notes.md` recorded, including the via counts. The
+Verilog and JSON fixtures agree instance for instance. `tools/floating-nets`
+reports **0** on the new golden and **1** (two loads) on the previous one,
+which an explicit `--expect 0` rejects. The old `net_00575` is now part of
+`net_00557`. The new golden uses the name `net_00575` for the former
+`net_00576`, so references to these generated names depend on the golden revision.
+
+### The answer on the corrected golden
+
+Stage 8's command, `python3 -m tools.sim.run_answer --netlist
+evidence/puzzle-extracted.v --active-cycles 121 --observe-cycles 30`, with
+`iverilog`, the `sky130_fd_sc_hd` models of the pinned open_pdks commit and
+`python-sat==1.9.dev12`, run on the previous golden (sha256 `cd9599dd…`, the
+one `evidence/independent-review.md` records) and then on this one
+(`21a3197d…`). The two run logs differ only in the CNF size (108,609 against
+108,633 clauses) and the solve time. Both re-solve to the 121-bit word
+`evidence/puzzle-answer.md` records, both report `RESULT PASS` with `success`
+asserting at cycle 129 in the gate-level simulation, and both decode the same
+bytes under either bit order, `(* TWO STARS *)` among them. For the solved
+input the join changes no output, so `evidence/puzzle-answer.md` stands on the
+corrected netlist. Not re-run: the failure-message records in
+`evidence/easter-eggs.md`, which read the undriven net as a free input.
+
+### klt builds
+
+Run 5's command sequence, against the corrected `evidence/puzzle-extracted.v`:
+
+| klt build | Raw nets | Signal nets | Comparison with reference | Undriven nets with loads |
+|---|---:|---:|---|---:|
+| 0.9.2 (previous CI release) | 868 | 739 | NOT EQUIVALENT | 1 (two loads) |
+| 0.10.0 (PyPI, the new CI pin) | 867 | 738 | EQUIVALENT | 0 |
+| `0.10.6.dev130+gbd2c51c51fe4` (Run 5's dev build) | 867 | 738 | EQUIVALENT | 0 |
+
+Both post-join builds print the same diagnostic as Run 5,
+`--abstract-cells joined routed pads of the same pin:
+sky130_fd_sc_hd__a31oi_2_0.A1: $840 and $788`, and `tools/floating-nets
+--expect 0` fails on 0.9.2's netlist. 0.10.0 was published 2026-12-05, after
+the pad-route join of 2026-11-22 (`9edf835f5ac6`), and depends on
+`klayout>=0.30`, so CI keeps `klayout==0.30.13`.
+
+### Both regressions
+
+| Build | `scripts/puzzle-regression.sh --no-fetch --require-klt` | `scripts/warmup-regression.sh --no-fetch --require-klt` |
+|---|---|---|
+| 0.10.0, `klayout==0.30.13` | exit 0: `tools/extract` and `klt` each EQUIVALENT to the golden (13 ports, 728 signal cells 1:1, 738 nets, 890 fill); 0 floating nets on both; dropped instance rejected | exit 0: EQUIVALENT to `01_netlist.v` (6 ports, 79 signal cells, 84 nets, 151 fill) from both extractors; dropped instance rejected |
+| `0.10.6.dev130+gbd2c51c51fe4` | exit 0, same counts and verdicts | exit 0, same counts and verdicts |
+
+`scripts/puzzle-regression.sh` passes the expected floating-net count to both
+`tools/floating-nets` calls explicitly; it is 0 since this run.
+
+### CI pin
+
+`.github/workflows/ci.yml` moves `klayout-tools==0.9.2` to `0.10.0` in the same
+change as the golden. Neither lands alone: the old pin extracts the two-pair
+graph this golden no longer holds, and the new pin extracts the joined graph
+the old golden does not hold. The bump also moved the warm-up LVS layout
+hash, so `evidence/warmup-klt-lvs-{01,02}.json` are re-recorded on 0.10.0
+with unchanged verdicts (`evidence/warmup-klt-lvs.md`, Run 4).
+
+Live CI verification not performed at recording time: the first CI run on the
+PR carrying this change is the evidence, and this entry is amended by a later
+run if CI differs. Not re-recorded: the puzzle LVS baseline
+(`evidence/puzzle-klt-lvs-*`), which no CI step runs.

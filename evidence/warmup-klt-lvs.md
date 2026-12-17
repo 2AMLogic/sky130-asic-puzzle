@@ -443,3 +443,69 @@ klayout 0.30.13. The host `klt` was not modified.
 
 Not shown here: that the job is green on a GitHub runner (CI result pending at PR
 time) and a non-fix-carrying release recording usable envelopes (point 1).
+
+## Run 4 — 2026-12-17 (#289): the envelopes re-recorded on the pinned release, 0.10.0
+
+The pin bump Run 3 was waiting for. `klayout-tools` 0.10.0 is the first release
+past the pad-route join (klayout-tools#6742, commit `9edf835f5ac6`), which the
+reference extractor now accounts for, so CI's pin and
+`evidence/puzzle-extracted.v` move together (`evidence/klt-extract.md`, Run 6).
+This run covers the step the bump touches here: whether the committed envelopes
+still reproduce, and what re-recording them changes.
+
+Executed in a throwaway environment (`uv venv build/venv-ci`, then
+`klayout==0.30.13` and `klayout-tools==0.10.0`), with `puzzle/` at upstream
+`ffd53e0ba24e` and a PDK root provisioned the way CI does it (`ciel==3.2.0`,
+`ciel enable --pdk sky130 f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7 -l
+sky130_fd_sc_hd --pdk-root build/pdk-root`, `PDK_ROOT=build/pdk-root`).
+`klt --version` = `klt 0.10.0`, klayout 0.30.13. The host `klt` was not
+modified. A second venv held the old pin for the control.
+
+1. **Control, 0.9.2 against the committed envelopes.**
+   `scripts/warmup-klt-lvs.sh --check-only`: exit **0**, `layout_sha256`
+   `[OK]` for both. The extracted netlist is still
+   `9e7223ccfa2a3b1c116a3a0eafcd45e73a5cf9a57e188cbf3a3d0341a46c1b2b`, as Run 3
+   recorded.
+2. **0.10.0 against the same envelopes fails the CI step.** `--check-only`:
+   exit **3**, `status: drifted`, `environment.layout_sha256` expected
+   `9e7223cc…`, actual `7ad9375a97be4d20e06d1a20809c0eeeac5bf3ce85226c72351dcb91d61bfb04`;
+   `reference_sha256` `[OK]`. So `klt extract` emits a different layout netlist
+   on 0.10.0 with no verdict involved: a pin bump past 0.9.2 has to re-record
+   the envelopes, or this step is red. The same drift appeared first with
+   `PDK_ROOT=~/.ciel` (the same open_pdks commit), so it is not the PDK root's
+   doing.
+3. **Re-record on 0.10.0.** `scripts/warmup-klt-lvs.sh` in recording mode:
+   `01_netlist: status=match power_connectivity=match body_verification=unchecked
+   mismatches=2`, `02_netlist_with_power_rails: status=mismatch
+   power_connectivity=unchecked body_verification=unchecked mismatches=243`,
+   then `lvs-verdict: 01 verdict as pinned` and `lvs-verdict: 02 verdict as
+   pinned`. Exit **0**: both verdicts equal the pins, and `02` is still the
+   tool-side klayout-tools#5632 mismatch (243 mismatches, 242 errors).
+   `reference.path` records `puzzle/warmup/…` on both, so Run 3's point 1 no
+   longer applies: a recording made on the pinned release is usable as
+   committed.
+4. **What the new envelopes change.** Against the previous committed pair:
+   `status`, `mismatch_count`, `error_count`, `category_counts`,
+   `category_error_counts` and the elided `mismatches` lists are all identical.
+   What differs is `layout_sha256`, the provenance block (`klt 0.10.0`, klayout
+   0.30.13, the PDK root named by `PDK_ROOT`), and fields 0.10.0 reports that
+   earlier versions did not — `top_level_pin_anchoring`, `pin_set_difference`,
+   `ignored_layers`, `warnings`, `mismatches_omitted`, `options.normalize_stacks`,
+   `power_connectivity.well_pin_method` and `.substrate_pin_method`, and
+   `environment.layout_netlist_closure`. None carries a verdict:
+   `tools/lvs-verdict` reads status and the mismatch and error counts.
+5. **CI step on the re-recorded envelopes.** `--check-only` with 0.10.0 and
+   `PDK_ROOT=build/pdk-root`: exit **0**; `layout_sha256`, `reference_sha256`
+   and `provenance.pin_order_sources[0].sha256` are `[OK]` on both, with no
+   `DRIFT` line left, since the envelopes now record the pinned version itself.
+   `tools/lvs-verdict evidence/warmup-klt-lvs-expected.json 01:… 02:…` from the
+   repo root: both as pinned, exit 0. `tools/test-lvs-verdict`: 20 passed.
+
+`evidence/warmup-klt-lvs-expected.json` is unchanged in its pins; its
+`confirmed_on` block now names this run.
+
+Not shown here: the job green on a GitHub runner (the first CI run on the PR is
+the evidence). Not re-recorded: the puzzle LVS baseline
+(`evidence/puzzle-klt-lvs-*`), which no CI step runs. Its envelope records the
+previous `evidence/puzzle-extracted.v`, and its pinned verdict tracks
+klayout-tools#7561, so it needs its own run on 0.10.0.
