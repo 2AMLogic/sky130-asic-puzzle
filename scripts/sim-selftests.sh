@@ -24,6 +24,10 @@
 #   tools.sim.selftest_sccs   — always (in-memory graphs and inline
 #                               netlists; issue #300: ordered SCCs and
 #                               one sort and one iterator per DFS frame)
+#   tools.sim.selftest_shift_chains — always (in-memory graphs and an
+#                                 inline netlist; issue #312: ordered
+#                                 shift-register chains and two passes
+#                                 over the flop list)
 #   tools.sim.selftest_tracediff — always (in-memory VCD documents; issue
 #                               #252: the replay trace diff's held-value
 #                               rules against the comparator that read each
@@ -144,6 +148,8 @@ run_py "tools.sim.selftest_seqmodel" tools.sim.selftest_seqmodel
 run_py "tools.sim.selftest_structure" tools.sim.selftest_structure
 
 run_py "tools.sim.selftest_sccs" tools.sim.selftest_sccs
+
+run_py "tools.sim.selftest_shift_chains" tools.sim.selftest_shift_chains
 
 run_py "tools.sim.selftest_tracediff" tools.sim.selftest_tracediff
 

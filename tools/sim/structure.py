@@ -232,12 +232,18 @@ def _shift_chains(
     `broadcast` flops (a shared counter or sequencer feeding most of the
     design) are excluded from the count: they gate a stage rather than
     supply its data, and leaving them in hides every real chain.
+
+    Each stage is filed under its feeder as that feeder is decided, in
+    model order, so a chain step reads that feeder's stages alone rather
+    than the whole flop list.
     """
     feeder: dict[str, str] = {}
+    children: dict[str, list[str]] = {}
     for n in names:
         others = preds[n] - {n} - broadcast
         if len(others) == 1:
-            feeder[n] = next(iter(others))
+            feeder[n] = source = next(iter(others))
+            children.setdefault(source, []).append(n)
     chains: list[list[str]] = []
     consumed: set[str] = set()
     heads = [n for n in names if n in feeder and feeder[n] not in feeder]
@@ -246,7 +252,7 @@ def _shift_chains(
         consumed.update(chain)
         cur = head
         while True:
-            nxt = [n for n in names if feeder.get(n) == cur and n not in consumed]
+            nxt = [n for n in children.get(cur, ()) if n not in consumed]
             if len(nxt) != 1:
                 break
             cur = nxt[0]
