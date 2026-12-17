@@ -346,6 +346,7 @@ Verilator, and is sufficient for this repo's 92-flop scale.
 | `tools/sim/structure.py` | flip-flop-level structural analysis: does the state decompose? (stage 7) |
 | `tools/sim/selftest_structure.py` | self-tests `structure.py`'s `analyze()` on three models built in memory (two shift registers with hold stages, a cluster with feedback and a counter broadcast to a shift chain build the expected `StructureReport`, field for field), checks 1,000 seeded models against the report as the pre-#299 code wrote it — every cone rebuilding the gate-output index and the primary-input set — and counts gate-list iterations to pin the one depth-and-index pass, with a control on that per-cone reference (issue #299); needs no PDK, `iverilog`, `python-sat` or `puzzle/` file |
 | `tools/sim/selftest_sccs.py` | checks the order of strongly connected components against the previous traversal on directed fixtures, all 65,536 four-vertex graphs, and 300 seeded graphs. Exercises the structural report and verifies one sort and one iterator per DFS frame (issue #300). Runs without a PDK, `iverilog`, `python-sat` or fetched files |
+| `tools/sim/selftest_shift_chains.py` | checks the shift-register chains against the pass that filtered the flop list on every step of every chain: directed fixtures (a fork, an isolated cycle, independent equal-length chains, a counter broadcast to a chain), all 65,536 four-vertex graphs, and 5,000 seeded graphs in shuffled model order with broadcast sets. Exercises the structural report and verifies two passes over the flop list, with a control on the reference (issue #312). Runs without a PDK, `iverilog`, `python-sat` or fetched files |
 | `tools/sim/bmc.py` | bounded model checking — CNF unrolling + SAT (stage 7) |
 | `tools/sim/solve.py` | the model → structure → solve → verify-by-simulation pipeline (stage 7) |
 | `tools/sim/run_solve.py` | CLI for that pipeline |
@@ -353,8 +354,9 @@ Verilator, and is sufficient for this repo's 92-flop scale.
 
 Which of these run in CI: `scripts/sim-selftests.sh` (issue #108) gates
 `selftest_pdk`, `selftest_seqmodel`, `selftest_structure`,
-`selftest_sccs`, `selftest_tracediff`, `selftest_testbench`,
-`selftest_answer`, `selftest_portmap`, `selftest_celltable` (gated in by issue #122),
+`selftest_sccs`, `selftest_shift_chains`, `selftest_tracediff`,
+`selftest_testbench`, `selftest_answer`, `selftest_portmap`,
+`selftest_celltable` (gated in by issue #122),
 `selftest_replay` and `selftest_solve` (gated in by issue #118), plus the
 directed `run_warmup_directed` run — the shift-load
 protocol's semantic gate, whose cases carry `expected_s` from `A + B == 496`
@@ -582,6 +584,20 @@ files.
 
 ```sh
 python3 -m tools.sim.selftest_sccs
+```
+
+Shift-register chain self-test. The suite checks the ordered chains of
+directed fixtures (a fork, an isolated cycle, independent equal-length
+chains, a counter broadcast to a chain), every four-vertex graph and
+seeded graphs in shuffled model order with broadcast sets, and the report
+from `run_solve --structure` with solver collaborators mocked. It also
+counts the entries of the flop list the pass visits — two per flop, where
+the pass that filtered the list on every chain step took a full pass per
+step — with a control on that reference. It runs without a PDK,
+`iverilog`, `python-sat` or fetched files.
+
+```sh
+python3 -m tools.sim.selftest_shift_chains
 ```
 
 All of the above except `selftest_cli` run in CI via
