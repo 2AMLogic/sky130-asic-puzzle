@@ -504,6 +504,7 @@ def extract(layout, source: str, top_name: str | None = None) -> ExtractionResul
             t = inst.trans
             pins = _pins_for(cell_name)
             bbox = inst.cell.dbbox().transformed(inst.dcplx_trans)
+            padded_bbox = bbox.enlarged(0.01, 0.01)
             name = _instance_name(cell_name, inst)
             connections: dict[str, str] = {}
             for pin_name, shapes in pins.items():
@@ -517,11 +518,11 @@ def extract(layout, source: str, top_name: str | None = None) -> ExtractionResul
                     # Pin-transform correctness assertion (issue #2's
                     # highest-risk step): a correctly transformed pin must
                     # lie inside its own instance's bounding box.
-                    top_dpoly = top_poly.to_dtype(layout.dbu)
-                    if not _box_contains(bbox.enlarged(0.01, 0.01), top_dpoly.bbox()):
+                    pin_bbox = top_poly.bbox().to_dtype(layout.dbu)
+                    if not _box_contains(padded_bbox, pin_bbox):
                         raise ExtractionError(
                             f"{name}.{pin_name}: transformed pin polygon "
-                            f"{top_dpoly.bbox()} falls outside instance bounding box "
+                            f"{pin_bbox} falls outside instance bounding box "
                             f"{bbox} -- likely a placement transform bug"
                         )
                     hits = islands[target_layer].query(top_poly)
