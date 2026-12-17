@@ -30,6 +30,7 @@ echo "------------------------------------------------------------"
 # written. The source is read as bytes, so compile() honours a PEP 263 coding
 # declaration as the interpreter does, and it goes through the full compiler
 # in 'exec' mode rather than ast.parse, which accepts a top-level `return`.
+# Use -B to suppress bytecode writes from imports while honoring PYTHONWARNINGS.
 py_files=()
 while IFS= read -r f; do py_files+=("$f"); done < <(
   find tools -type f \( -name '*.py' -o -perm -u+x \) 2>/dev/null | sort
@@ -37,7 +38,7 @@ while IFS= read -r f; do py_files+=("$f"); done < <(
 for f in "${py_files[@]:-}"; do
   [ -z "${f:-}" ] && continue
   head -n1 "$f" | grep -q 'python3' || [[ "$f" == *.py ]] || continue
-  if python3 -I - "$f" 2>"$ERR" <<'PY'
+  if python3 -B - "$f" 2>"$ERR" <<'PY'
 import sys, traceback
 
 path = sys.argv[1]
