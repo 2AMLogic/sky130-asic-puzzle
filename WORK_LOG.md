@@ -15,6 +15,40 @@ updated.
 
 ### 2026-12-17
 
+- **PR #314**: perf: index shift-register stages by feeder in the structural report
+- **PR #313**: perf: key the reference extractor's island index by polygon
+- **PR #309**: perf: count fill instances by cell instead of retaining records
+- **PR #308**: perf: sort each successor list once in the structural SCC traversal
+- **PR #305**: fix: join contacted internal pads in the reference extractor
+- **PR #303**: perf: build the structural report's gate-output index once
+- **PR #306**: fix: stage the puzzle LVS report privately and rename it into place
+- **PR #304**: perf: enumerate pin polygons once per target layer in the matcher
+- **PR #302**: perf: store only alias links in the Verilog reader's union-find
+- **PR #297**: perf: collect tools/compare candidates in the neighbourhood walk
+- **PR #279**: perf: run layout-independent extractor checks once in CI
+- **PR #284**: perf: group B signatures once per tools/compare branch decision
+- **PR #295**: perf: count distinct library cells in the census class loop
+- **PR #290**: perf: run each celltable self-test group once in CI
+- **PR #287**: docs: trace the anonymous pad join through cell-internal poly
+- **PR #280**: perf: convert only pin bounds for extraction containment checks
+- **PR #285**: perf: replace tools/compare net neighbourhood scan with pin lookup
+- **Issue #312** (closed): Index eligible successors once when finding shift chains
+- **Issue #311** (closed): Key the reference extractor island index by polygon
+- **Issue #307** (closed): Count fill cells directly when indexing a netlist for comparison
+- **Issue #300** (closed): Sort each successor list once in the structural component traversal
+- **Issue #289** (closed): Account for contacted internal pads in the puzzle reference extractor
+- **Issue #299** (closed): Index combinational gate outputs once per structural report
+- **Issue #301** (closed): Replace the puzzle LVS report copy with an atomic rename
+- **Issue #298** (closed): Enumerate each cell’s pin polygons once per layer
+- **Issue #296** (closed): Store only alias links in the structural Verilog reader
+- **Issue #292** (closed): Collect net propagation candidates during neighbourhood validation
+- **Issue #269** (closed): Run the layout-independent extractor checks once in CI
+- **Issue #273** (closed): Reuse B-side signatures within each comparator branch decision
+- **Issue #291** (closed): Classify each distinct GDS cell name once in the inventory census
+- **Issue #286** (closed): Run cell-table fixture checks once per CI job
+- **Issue #281** (closed): Puzzle regression step 5 is NOT EQUIVALENT with klt 0.10.6.dev130 (EQUIVALENT with the CI pin 0.9.2)
+- **Issue #277** (closed): Compute only the bounds needed for extraction pin checks
+- **Issue #276** (closed): Use indexed pin lookups to validate matched net neighborhoods
 - **Issue #278** (closed): Avoid scanning VCD changes during output-only replay
 - **PR #282**: perf: skip the VCD change-list pass for output-only replay
 - **Issue #275** (closed): Classify placements once during GDS extraction
