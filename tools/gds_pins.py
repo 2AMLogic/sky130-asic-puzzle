@@ -99,6 +99,12 @@ def _match_pin_shapes(layout, cell) -> dict[str, list[tuple[int, db.Polygon]]]:
     each resolver applies its own representation and dedup rule to the same
     match list, so the two can never disagree about which pins resolve.
 
+    Each target layer's `.pin` shapes are walked, and each candidate
+    polygon on them converted to microns, once per cell match (issue #298):
+    the first label occurrence to need a layer builds that list and every
+    later occurrence on the same layer is tested against it, so the result
+    is the one a walk per occurrence produces.
+
     Raises `PinResolutionError` naming the cell, the pin and its occurrence
     count for the first name whose occurrences all miss -- the
     total-or-loud contract (issue #1), enforced once here instead of twice.
@@ -115,6 +121,12 @@ def _match_pin_shapes(layout, cell) -> dict[str, list[tuple[int, db.Polygon]]]:
             name = shape.text.string
             occurrences.setdefault(name, []).append((target_layer, shape.text_pos))
 
+    # target layer number -> that layer's candidate polygons in shape-walk
+    # order, each paired with its micron equivalent. Built by the first
+    # occurrence to need the layer and kept, in both representations, for
+    # the rest of this cell match.
+    candidates: dict[int, list[tuple[db.Polygon, db.DPolygon]]] = {}
+
     matches: dict[str, list[tuple[int, db.Polygon]]] = {}
     for name, occs in sorted(occurrences.items()):
         found: list[tuple[int, db.Polygon]] = []
@@ -123,16 +135,21 @@ def _match_pin_shapes(layout, cell) -> dict[str, list[tuple[int, db.Polygon]]]:
             # geometry is converted to microns via `to_dtype(dbu)`,
             # so the containment test needs the point in the same units.
             pt = db.DPoint(pos.x * dbu, pos.y * dbu)
-            pin_li = layout.layer(target_layer, PIN_DATATYPE)
-            for pshape in cell.each_shape(pin_li):
-                if pshape.is_text():
-                    continue
-                poly = pshape.polygon
-                if poly is None:
-                    continue
-                if not poly.to_dtype(dbu).inside(pt):
-                    continue
-                found.append((target_layer, poly))
+            layer_polys = candidates.get(target_layer)
+            if layer_polys is None:
+                pin_li = layout.layer(target_layer, PIN_DATATYPE)
+                layer_polys = []
+                for pshape in cell.each_shape(pin_li):
+                    if pshape.is_text():
+                        continue
+                    poly = pshape.polygon
+                    if poly is None:
+                        continue
+                    layer_polys.append((poly, poly.to_dtype(dbu)))
+                candidates[target_layer] = layer_polys
+            for poly, dpoly in layer_polys:
+                if dpoly.inside(pt):
+                    found.append((target_layer, poly))
         if not found:
             raise PinResolutionError(
                 f"{cell.name}: pin {name!r} has {len(occs)} label occurrence(s) but none "
