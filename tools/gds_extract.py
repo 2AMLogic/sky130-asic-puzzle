@@ -297,25 +297,28 @@ def _add_contacted_pads(
             for j in hi:
                 via_linked.setdefault((via_layer + 1, j), set()).update((via_layer, i) for i in lo)
 
-    anchored: set[int] = set()
-    for shapes in expanded.values():
-        for target_layer, shape in shapes:
-            if target_layer not in CONDUCTOR_LAYERS:
-                continue
-            reached = {(target_layer, i) for i in islands_for(target_layer).query(shape)}
-            stack = list(reached)
-            while stack:
-                for neighbour in via_linked.get(stack.pop(), ()):
-                    if neighbour not in reached:
-                        reached.add(neighbour)
-                        stack.append(neighbour)
-            anchored.update(i for layer, i in reached if layer == 67)
+    pin_li_islands: dict[str, set[int]] = {}
+    for pin_name, shapes in expanded.items():
+        reached = {
+            (layer, i)
+            for layer, shape in shapes
+            if layer in CONDUCTOR_LAYERS
+            for i in islands_for(layer).query(shape)
+        }
+        stack = list(reached)
+        while stack:
+            for neighbour in via_linked.get(stack.pop(), ()):
+                if neighbour not in reached:
+                    reached.add(neighbour)
+                    stack.append(neighbour)
+        pin_li_islands[pin_name] = {i for layer, i in reached if layer == 67}
 
+    anchored = {i for pads in pin_li_islands.values() for i in pads}
     claimed: dict[int, str] = {}
     for pin_name, shapes in expanded.items():
         if pin_name in SUPPLY_PIN_NET:
             continue
-        frontier = [li.index_by_key[s.to_s()] for _layer, s in shapes if s.to_s() in li.index_by_key]
+        frontier = list(pin_li_islands[pin_name])
         seen = set(frontier)
         while frontier:
             for pad in linked.get(frontier.pop(), set()) - seen - anchored:
@@ -497,14 +500,14 @@ def extract(layout, source: str, top_name: str | None = None) -> ExtractionResul
             bridged += 1
         stats.via_bridge_counts[VIA_NAME[L]] = {"bridged": bridged, "unmatched": unmatched}
 
-    # -- 5/6. name nets from top-level GDS text labels ----------------------
+    # -- collect top-level GDS text labels ----------------------------------
     # The (layer, datatype) pairs that carry a top-level net's name as GDS text
     # (`gds_layers.TOP_PORT_LABEL_SOURCES`): met3 for signal port names, met4 and
     # met5 for supply rail names -- both of the latter carry *both* "VPWR" and
     # "VGND" text (the rail mesh is routed on both layers), so which of the two
     # a label counts as is decided by the string itself, not by which of these
     # layers it sits on.
-    root_labels: dict[tuple[int, int], set[str]] = {}
+    label_sites: list[tuple[tuple[int, int], str]] = []
     port_order: list[str] = []
     seen_ports: set[str] = set()
     for layer_num, datatype in TOP_PORT_LABEL_SOURCES:
@@ -531,39 +534,7 @@ def extract(layout, source: str, top_name: str | None = None) -> ExtractionResul
             root_list = sorted(roots)
             for other in root_list[1:]:
                 uf.union(root_list[0], other)
-            root = uf.find(root_list[0])
-            root_labels.setdefault(root, set()).add(name)
-
-    root_name: dict[tuple[int, int], str] = {}
-    supply_island_counts = {"VPWR": 0, "VGND": 0}
-    for root, names in root_labels.items():
-        supply_names = names & SUPPLY_NET_NAMES
-        signal_names = names - SUPPLY_NET_NAMES
-        if len(supply_names) > 1:
-            raise ExtractionError(
-                f"spurious supply short: net carries both {sorted(supply_names)} labels "
-                f"on the same physically connected island -- VPWR and VGND are shorted "
-                f"together somewhere in this layout"
-            )
-        if supply_names and signal_names:
-            raise ExtractionError(
-                "spurious supply short: signal port(s) "
-                f"{sorted(signal_names)} and supply rail {sorted(supply_names)} resolve to "
-                "the same physically connected net"
-            )
-        if len(signal_names) > 1:
-            raise ExtractionError(
-                f"top-level ports {sorted(signal_names)} resolve to the same physically "
-                "connected net -- two distinct ports appear to be shorted together"
-            )
-        if supply_names:
-            (name,) = supply_names
-            root_name[root] = name
-            supply_island_counts[name] += 1
-        else:
-            (name,) = signal_names
-            root_name[root] = name
-    stats.supply_islands = supply_island_counts
+            label_sites.append((root_list[0], name))
 
     # -- resolve every standard-cell instance's pins ------------------------
     pin_shape_cache: dict[str, dict[str, list[tuple[int, object]]]] = {}
@@ -656,6 +627,43 @@ def extract(layout, source: str, top_name: str | None = None) -> ExtractionResul
         instances.append(vn.Instance(name=name, cell=cell_name, connections={}))
 
     # -- name the signal nets ------------------------------------------------
+    # A pad or a label can join formerly separate islands. Group every label
+    # by its final representative before detecting shorts or choosing names.
+    root_labels: dict[tuple[int, int], set[str]] = {}
+    for site, name in label_sites:
+        root_labels.setdefault(uf.find(site), set()).add(name)
+
+    root_name: dict[tuple[int, int], str] = {}
+    supply_island_counts = {"VPWR": 0, "VGND": 0}
+    for root, names in root_labels.items():
+        supply_names = names & SUPPLY_NET_NAMES
+        signal_names = names - SUPPLY_NET_NAMES
+        if len(supply_names) > 1:
+            raise ExtractionError(
+                f"spurious supply short: net carries both {sorted(supply_names)} labels "
+                f"on the same physically connected island -- VPWR and VGND are shorted "
+                f"together somewhere in this layout"
+            )
+        if supply_names and signal_names:
+            raise ExtractionError(
+                "spurious supply short: signal port(s) "
+                f"{sorted(signal_names)} and supply rail {sorted(supply_names)} resolve to "
+                "the same physically connected net"
+            )
+        if len(signal_names) > 1:
+            raise ExtractionError(
+                f"top-level ports {sorted(signal_names)} resolve to the same physically "
+                "connected net -- two distinct ports appear to be shorted together"
+            )
+        if supply_names:
+            (name,) = supply_names
+            root_name[root] = name
+            supply_island_counts[name] += 1
+        else:
+            (name,) = signal_names
+            root_name[root] = name
+    stats.supply_islands = supply_island_counts
+
     # After the last union, not as each pin resolves: a pin whose pads land on
     # two nets (`_add_contacted_pads`) joins them, and a name given to either
     # before that would leave one net under two names. A root a top-level

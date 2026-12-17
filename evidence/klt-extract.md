@@ -304,7 +304,8 @@ Generated net names are now assigned after the last union rather than at a
 pin's first touch. A pin whose pads land on two nets joins them, and naming at
 first touch left one physical net under two names whenever the second pad's
 net had been named already; `tools/test-extract` caught it on a synthetic
-layout. For both real layouts the numbering is identical to before.
+layout. Warm-up numbering stays the same. In the puzzle, the merged net keeps
+`net_00557` and the nets following the old `net_00575` shift down by one.
 
 `tools/test-extract` covers the join in two places, and both failed on the
 previous extractor:
@@ -333,9 +334,9 @@ previous extractor:
 one `evidence/extraction-notes.md` recorded, including the via counts. The
 Verilog and JSON fixtures agree instance for instance. `tools/floating-nets`
 reports **0** on the new golden and **1** (two loads) on the previous one,
-which an explicit `--expect 0` rejects. Generated names after the join are
-renumbered by first touch, so `net_00575` no longer exists and documents that
-name it or a higher number describe the previous golden.
+which an explicit `--expect 0` rejects. The old `net_00575` is now part of
+`net_00557`. The new golden uses the name `net_00575` for the former
+`net_00576`, so references to these generated names depend on the golden revision.
 
 ### The answer on the corrected golden
 
