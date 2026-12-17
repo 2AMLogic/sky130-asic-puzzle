@@ -39,46 +39,47 @@ echo "------------------------------------------------------------"
 # module's process-wide "once" list (PYTHONWARNINGS=once) is cleared per source.
 # Warning text still goes to sys.stderr, captured in memory instead of in the
 # scratch file: dropped when the source compiles, as that file was discarded
-# unread, and printed under the source's name when it fails, with the prefix
-# sed added. stdout takes stderr's backslashreplace, which encoded it before.
+# unread, and printed under the source's name when it fails.
 py_files=()
 while IFS= read -r f; do py_files+=("$f"); done < <(
   find tools -type f \( -name '*.py' -o -perm -u+x \) 2>/dev/null | sort
 )
 python3 -B - "${py_files[@]:-}" <<'PY' || fail=1
-import io, sys, traceback, warnings
-
-INDENT = " " * 11
-sys.stdout.reconfigure(errors="backslashreplace")
+import io, os, sys, traceback, warnings
 
 
 def note(status, text):
-    sys.stdout.write("  %-8s %s\n" % (status, text))
-
-
-def indented(text):
-    *lines, last = text.split("\n")
-    return "".join(INDENT + line + "\n" for line in lines) + (INDENT + last if last else "")
+    # Bash printf wrote the original filename bytes regardless of PYTHONIOENCODING.
+    sys.stdout.buffer.write(os.fsencode(f"  {status:<8} {text}\n"))
 
 
 failed = False
 for path in sys.argv[1:]:
     if not path:
         continue
+    if not path.endswith(".py"):
+        try:
+            with open(path, "rb") as fh:
+                if b"python3" not in fh.readline():
+                    continue
+        except OSError as err:
+            message = f"lint: cannot read first line of {path}: {err.strerror}\n"
+            sys.stderr.buffer.write(os.fsencode(message))
+            continue
+
     warnings._onceregistry.clear()
     saved_stderr = sys.stderr
     sys.stderr = captured = io.StringIO()
     try:
-        if not path.endswith(".py"):
-            with open(path, "rb") as fh:
-                if b"python3" not in fh.readline():
-                    continue
         with open(path, "rb") as fh:
             compile(fh.read(), path, "exec")
     except Exception as err:
         note("FAIL", path + " does not compile:")
         text = captured.getvalue() + "".join(traceback.format_exception_only(err))
-        sys.stdout.write(indented(text))
+        # sed prefixed the bytes of each diagnostic line after stderr encoded it.
+        diagnostics = text.encode(saved_stderr.encoding, saved_stderr.errors)
+        for line in io.BytesIO(diagnostics):
+            sys.stdout.buffer.write(b"           " + line)
         failed = True
     else:
         note("ok", path + " compiles")
