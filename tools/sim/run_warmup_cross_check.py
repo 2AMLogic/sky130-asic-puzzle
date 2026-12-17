@@ -33,7 +33,7 @@ from tools.sim.icarus import IcarusNotFoundError, report_sim_failure
 from tools.sim.pdk import PdkResolutionError
 from tools.sim.replay import run_vcd_replay
 from tools.sim.warmup_recorder import REPLAY_PORT_MAP, record_shift_load_vcd
-from tools.vcd.reader import read_vcd
+from tools.vcd.model import VcdDocument
 
 # Each shift-load case advances the clock ~10 half-periods (2 reset edges +
 # 8 shift edges) -> ~5 clock cycles/case, plus a non-clocked settle tail.
@@ -42,7 +42,7 @@ from tools.vcd.reader import read_vcd
 DEFAULT_CASES = 150
 
 
-def _count_clock_cycles(recorded_vcd_path: Path) -> int:
+def _count_clock_cycles(recorded: VcdDocument) -> int:
     """Count rising edges of `clk` in the recorded trace.
 
     Deliberately not derived from `compared_through / period_ns`: the raw
@@ -53,9 +53,12 @@ def _count_clock_cycles(recorded_vcd_path: Path) -> int:
     usually is not (Icarus commonly resolves to picoseconds once the PDK
     models are linked in). Counting actual `clk` transitions sidesteps the
     unit question entirely.
+
+    Counts from the document `run_vcd_replay` returned — the recording the
+    replay actually drove, whose timescale the report prints — rather than
+    parsing the recording file a second time.
     """
-    doc = read_vcd(recorded_vcd_path)
-    history = doc.signal_history("clk")
+    history = recorded.signal_history("clk")
     return sum(1 for _t, v in history if v == "1")
 
 
@@ -116,8 +119,10 @@ def main(argv: list[str] | None = None) -> int:
     if rc is not None:
         return rc
 
-    cycles = _count_clock_cycles(recorded_vcd)
-    print(f"Compared through t={result.compared_through} ({result.recorded.timescale if result.recorded else '?'} units)")
+    recorded = result.recorded
+    cycles = _count_clock_cycles(recorded) if recorded else 0
+    timescale = recorded.timescale if recorded else "?"
+    print(f"Compared through t={result.compared_through} ({timescale} units)")
     print(f"Clock cycles covered: {cycles} (counted rising edges of clk in the recorded stimulus)")
 
     if result.ok:
