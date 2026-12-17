@@ -4,15 +4,22 @@
 Run with no arguments:  `tools/test-inventory`
 
     tools/test-inventory --layout warmup
-    tools/test-inventory --layout puzzle
+    tools/test-inventory --layout puzzle --smoke-only
 
 `--layout` narrows the real-file smoke test to one layout: `warmup` runs
-only the `04_final.gds` counts, `puzzle` only the `puzzle.gds` counts. The
-synthetic and CLI failure checks run in every mode, and with no argument
-both layouts run (`npm test`). `scripts/warmup-regression.sh` selects
-`warmup` and `scripts/puzzle-regression.sh` selects `puzzle`, so a damaged
-`puzzle/puzzle.gds` fails the puzzle regression and leaves the warm-up
-regression green (issue #238).
+only the `04_final.gds` counts, `puzzle` only the `puzzle.gds` counts. With
+no argument both layouts run (`npm test`). `scripts/warmup-regression.sh`
+selects `warmup` and `scripts/puzzle-regression.sh` selects `puzzle`, so a
+damaged `puzzle/puzzle.gds` fails the puzzle regression and leaves the
+warm-up regression green (issue #238).
+
+`--smoke-only` (opt-in, issue #243) runs only the real-file smoke tests
+`--layout` selects and drops the synthetic and CLI failure checks, which
+depend on no real layout. `scripts/warmup-regression.sh` keeps those two
+families (18 checks with `--layout warmup`) and
+`scripts/puzzle-regression.sh` passes `--layout puzzle --smoke-only` (the
+5 `puzzle:` checks), so CI runs each layout-independent check once: the two
+label sets are disjoint and their union is the no-argument run's 23.
 
 Three families of check:
 
@@ -240,6 +247,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="all",
         help="real-file smoke test to run: warm-up only, puzzle only, or both (default)",
     )
+    parser.add_argument(
+        "--smoke-only",
+        action="store_true",
+        help="run only the real-file smoke tests --layout selects; skip the synthetic and CLI failure checks",
+    )
     return parser.parse_args(argv)
 
 
@@ -251,8 +263,9 @@ def main(argv: list[str] | None = None) -> int:
     if not KLAYOUT_OK:
         return skip_all_no_klayout(KLAYOUT_SKIP_REASON)
 
-    print("\n1. Synthetic classification + census")
-    test_synthetic_classification()
+    if not args.smoke_only:
+        print("\n1. Synthetic classification + census")
+        test_synthetic_classification()
 
     if args.layout != "puzzle":
         print("\n2. Real-file smoke test (warm-up)")
@@ -262,8 +275,9 @@ def main(argv: list[str] | None = None) -> int:
         print("\n3. Real-file smoke test (puzzle)")
         test_puzzle_counts(required=args.layout == "puzzle")
 
-    print("\n4. CLI GDS-open failure paths (no such file / could not read)")
-    test_cli_open_failures()
+    if not args.smoke_only:
+        print("\n4. CLI GDS-open failure paths (no such file / could not read)")
+        test_cli_open_failures()
 
     print("=" * 60)
     return summarize(results)
