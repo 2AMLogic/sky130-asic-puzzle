@@ -204,6 +204,12 @@ def build_vcd_replay_testbench(
     *recorded* VCD signal names and are what gets dumped to `dump_path` — so
     the resulting VCD is directly comparable to `recorded` via
     `tools.vcd.read_vcd` without any further name translation.
+
+    The input changes are collected in one pass over the recorded change
+    list, in document order, and then sorted by time and signal name — a
+    stable sort, so events on one signal at a repeated timestamp keep their
+    document order. Signals that share a VCD identifier (an alias) each
+    take every change of that identifier.
     """
     missing_ports = [n for n in input_names + output_names if n not in port_map]
     if missing_ports:
@@ -221,10 +227,14 @@ def build_vcd_replay_testbench(
                 f"signal is {widths[name]} bits wide — provide one DUT port name per bit"
             )
 
-    events: list[tuple[int, str, str]] = []
+    names_by_identifier: dict[str, list[str]] = {}
     for name in input_names:
-        for time, value in recorded.signal_history(name):
-            events.append((time, name, value))
+        names_by_identifier.setdefault(recorded.var_by_name(name).identifier, []).append(name)
+    events = [
+        (change.time, name, change.value)
+        for change in recorded.changes
+        for name in names_by_identifier.get(change.identifier, ())
+    ]
     events.sort(key=lambda e: (e[0], e[1]))
 
     lines: list[str] = []
