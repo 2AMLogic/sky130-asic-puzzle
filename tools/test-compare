@@ -13,8 +13,10 @@ Three families of check:
 * **Seeded mappings** — the matcher driven in-process over a hand-seeded
   correspondence to control which pairs are matched before the net walk.
   The checks verify that the first neighbourhood mismatch identifies the
-  pair, cell, pin and both nets, and that a fully matched net is validated
-  without a list-membership scan of the pin groups.
+  pair, cell, pin and both nets (also beside unmatched candidates in the
+  same pin group), and that a fully matched net is validated in a single
+  walk of each of A's pin groups, without a list-membership check on the
+  pin groups or a candidate walk of B's.
 * **Warm-up regression fixtures** — `puzzle/warmup/01_netlist.v` renamed by
   `tools/rename` must compare equivalent, and each of the three mutations must be
   reported as *not* equivalent **and localised** (the failure text has to name
@@ -262,23 +264,56 @@ FANOUT_NETLIST = module(
     decls=" input i0;\n",
 )
 
+# A's (BUF, .A) group on i0 holds an already-matched buffer beside two
+# unmatched ones; its seeded counterpart n1 sits on i0 at its output pin
+# instead, so the group has candidates and an off-net pair at once.
+MIXED_A = module(
+    f" {BUF} m1 (.A(i0), .X(y1));\n"
+    f" {BUF} u1 (.A(i0), .X(y2));\n"
+    f" {BUF} u2 (.A(i0), .X(y3));\n"
+    f" {BUF} r1 (.A(y4), .X(i0));\n",
+    ports="i0",
+    decls=" input i0;\n",
+)
+MIXED_B = module(
+    f" {BUF} n1 (.A(s1), .X(i0));\n"
+    f" {BUF} v1 (.A(i0), .X(t2));\n"
+    f" {BUF} v2 (.A(i0), .X(t3));\n"
+    f" {BUF} v3 (.A(i0), .X(t4));\n",
+    ports="i0",
+    decls=" input i0;\n",
+)
+
 
 class ProbedGroup(list):
-    """A pin group that counts the list-membership checks made against it."""
+    """A pin group that counts the list-membership checks and walks made through it."""
 
     probes = 0
+    walks_a = 0
+    walks_b = 0
+
+    def __init__(self, insts: list[str], on_a: bool):
+        super().__init__(insts)
+        self.on_a = on_a
 
     def __contains__(self, item):
         ProbedGroup.probes += 1
         return super().__contains__(item)
 
+    def __iter__(self):
+        if self.on_a:
+            ProbedGroup.walks_a += 1
+        else:
+            ProbedGroup.walks_b += 1
+        return super().__iter__()
+
 
 class ProbingMatcher(compare_mod.Matcher):
-    """A matcher whose pin groups report list-membership checks."""
+    """A matcher whose pin groups report list-membership checks and walks."""
 
     def _group(self, side, net):
         groups = compare_mod.Matcher._group(side, net)
-        return {key: ProbedGroup(insts) for key, insts in groups.items()}
+        return {key: ProbedGroup(insts, side is self.a) for key, insts in groups.items()}
 
 
 # --------------------------------------------------------------------------
@@ -489,7 +524,20 @@ def seeded_checks() -> None:
         f"unexpected {mm.kind}: {mm.summary}" if mm else "",
     )
 
+    mm = process_net_seeded(MIXED_A, MIXED_B, {"m1": "n1"})
+    expect(
+        "seeded: an off-net counterpart is still reported when its pin group holds "
+        "unmatched candidates",
+        mm is not None
+        and mm.kind == "net-neighbourhood-mismatch"
+        and mm.detail == {"cell": BUF, "pin": "A", "net in A": "i0", "net in B": "i0"}
+        and "instance 'm1'" in mm.summary
+        and "counterpart 'n1'" in mm.summary,
+        f"got {mm.kind if mm else 'no mismatch'}",
+    )
+
     ProbedGroup.probes = 0
+    ProbedGroup.walks_a = ProbedGroup.walks_b = 0
     mm = process_net_seeded(
         FANOUT_NETLIST,
         FANOUT_NETLIST,
@@ -502,6 +550,19 @@ def seeded_checks() -> None:
         "on the pin groups",
         mm is None and ProbedGroup.probes == 0,
         f"{ProbedGroup.probes} list-membership checks for {FANOUT} matched instances"
+        f"{mismatch_note}",
+    )
+    expect(
+        "seeded: a fully matched net is validated without walking B's pin groups "
+        "for candidates",
+        mm is None and ProbedGroup.walks_b == 0,
+        f"{ProbedGroup.walks_b} walk(s) of B's pin group for {FANOUT} matched instances"
+        f"{mismatch_note}",
+    )
+    expect(
+        "seeded: a fully matched net is validated in a single walk of A's pin group",
+        mm is None and ProbedGroup.walks_a == 1,
+        f"{ProbedGroup.walks_a} walk(s) of A's pin group for {FANOUT} matched instances"
         f"{mismatch_note}",
     )
 
