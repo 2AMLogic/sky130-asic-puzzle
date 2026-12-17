@@ -15,6 +15,10 @@ updated.
 
 ### 2026-12-17
 
+- **PR #324**: perf: skip the contacted-pad walk when poly joins no two pads
+- **Issue #323** (closed): Skip contacted-pad traversal when poly connects no distinct pads
+- **PR #322**: perf: key the pin-shape deduplication on the polygon itself
+- **Issue #321** (closed): Use native polygon keys for pin deduplication
 - **PR #319**: refactor: group extractor synthetic checks into one stubbed function
 - **PR #316**: refactor: resolve pin labels from one ordered target-layer mapping
 - **Issue #317** (closed): Stub the extractor synthetic checks as a group in publication tests
