@@ -317,6 +317,7 @@ Verilator, and is sufficient for this repo's 92-flop scale.
 | `tools/sim/run_warmup_cross_check.py` | CLI: cross-netlist agreement on `S` between a reference and a candidate warm-up netlist over a shared randomized stimulus (issue #5 acceptance criterion 2) |
 | `tools/sim/celltable.py` | measures each standard cell's truth table by simulating the PDK models (stage 7) |
 | `tools/sim/seqmodel.py` | cycle-level Boolean model of a netlist: flops + topologically ordered gates (stage 7) |
+| `tools/sim/selftest_seqmodel.py` | self-tests `seqmodel.py`'s clock-path checks on six inline netlists (a direct and a buffered clock build the expected model; an undriven clock net, an inverter and a clock cycle raise their exact `ModelError`; a design with no flip-flop builds with no clock walk), and counts instance-list scans in `build_model()` to pin the one clock-path index shared by every flip-flop (issue #245: two scans with flip-flops, one without, plus a control that patches the per-flip-flop rebuild back in); needs no PDK, `iverilog`, `python-sat` or `puzzle/` file |
 | `tools/sim/structure.py` | flip-flop-level structural analysis: does the state decompose? (stage 7) |
 | `tools/sim/bmc.py` | bounded model checking — CNF unrolling + SAT (stage 7) |
 | `tools/sim/solve.py` | the model → structure → solve → verify-by-simulation pipeline (stage 7) |
@@ -324,9 +325,10 @@ Verilator, and is sufficient for this repo's 92-flop scale.
 | `tools/sim/selftest_solve.py` | known-answer self-test of the whole solver stack against the warm-up |
 
 Which of these run in CI: `scripts/sim-selftests.sh` (issue #108) gates
-`selftest_pdk`, `selftest_answer`, `selftest_portmap`, `selftest_celltable`
-(gated in by issue #122), `selftest_replay` and `selftest_solve` (gated in
-by issue #118), plus the directed `run_warmup_directed` run — the shift-load
+`selftest_pdk`, `selftest_seqmodel`, `selftest_answer`, `selftest_portmap`,
+`selftest_celltable` (gated in by issue #122), `selftest_replay` and
+`selftest_solve` (gated in by issue #118), plus the directed
+`run_warmup_directed` run — the shift-load
 protocol's semantic gate, whose cases carry `expected_s` from `A + B == 496`
 (`selftest_replay` alone cannot catch a protocol mutation: it records and
 replays against the same netlist, so both sides move together). CI runs the
@@ -489,6 +491,17 @@ no sky130 install resolves):
 
 ```sh
 python3 -m tools.sim.selftest_celltable
+```
+
+Sequential-model clock-path self-test (six inline netlists pin the model a
+direct or buffered clock builds and the exact `ModelError` an undriven,
+inverted or cyclic clock raises, and an instance-list scan count pins the
+one clock-path index every flip-flop's walk shares — with a control that
+patches the per-flip-flop rebuild back in; no PDK, `iverilog`,
+`python-sat` or fetched file required):
+
+```sh
+python3 -m tools.sim.selftest_seqmodel
 ```
 
 All of the above except `selftest_cli` run in CI via

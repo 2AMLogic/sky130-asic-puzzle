@@ -32,7 +32,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from tools.sim.celltable import CellTable
-from tools.verilog_netlist import Netlist, base_cell, is_fill
+from tools.verilog_netlist import Instance, Netlist, base_cell, is_fill
 
 # Output pins across the sky130_fd_sc_hd cells this repo's netlists use.  The
 # set is checked against the measured cell tables in `build_model`, so a cell
@@ -146,8 +146,10 @@ def build_model(nl: Netlist, tables: dict[str, CellTable], *, clock_port: str = 
                 _claim(driver, net, inst.name, pin)
         raw_gates.append(Gate(inst.name, table, in_nets, tuple(out_nets)))
 
-    for ff in ffs:
-        _check_clock_path(ff, driver, clock_port, nl)
+    if ffs:
+        by_name = {i.name: i for i in nl.instances}
+        for ff in ffs:
+            _check_clock_path(ff, driver, clock_port, by_name)
 
     port_inputs = set(inputs)
     q_nets = {ff.q_net for ff in ffs}
@@ -183,10 +185,12 @@ def _claim(driver: dict[str, tuple[str, str]], net: str, inst: str, pin: str) ->
 
 
 def _check_clock_path(
-    ff: FlipFlop, driver: dict[str, tuple[str, str]], clock_port: str, nl: Netlist
+    ff: FlipFlop, driver: dict[str, tuple[str, str]], clock_port: str, by_name: dict[str, Instance]
 ) -> None:
-    """Walk CLK back to the clock port, allowing only non-inverting buffers."""
-    by_name = {i.name: i for i in nl.instances}
+    """Walk CLK back to the clock port, allowing only non-inverting buffers.
+
+    `by_name` is the instance index shared by every flip-flop's walk.
+    """
     net = ff.clk_net
     seen: set[str] = set()
     while net != clock_port:
