@@ -9,6 +9,13 @@
 # #79) — it lives here rather than in the warm-up regression because its step 5
 # reads puzzle/puzzle.gds, which the warm-up deliberately never does.
 #
+# The tools/extract arrow above is that self-test's own puzzle smoke test
+# (issue #235): --puzzle-verilog keeps the Verilog it would otherwise discard,
+# so the reference extractor reads puzzle.gds once per run and step 2 compares
+# that output. The self-test stages the file and publishes it only when the
+# smoke test's checks pass; any failed self-test exits non-zero, and `set -e`
+# ends this script before step 2 runs.
+#
 # Also asserts the floating-net invariant (exactly one non-port net with loads
 # and no driver, in each netlist) and runs one mutation check (a dropped
 # instance must be rejected). All outputs go to build/ (gitignored); nothing
@@ -60,7 +67,7 @@ if ! command -v klt >/dev/null 2>&1; then
   echo "NOTE — klt is not on PATH; the klt half will be skipped (not a pass)."
 fi
 
-echo; echo "1. Extractor self-test (tools/gds_extract.py)"; hr
+echo; echo "1. Extractor self-test (tools/gds_extract.py) -> build/puzzle-extract.v"; hr
 # Issue #79. This self-test belongs here and NOT in scripts/warmup-regression.sh:
 # its step 5 reads puzzle/puzzle.gds, and the warm-up regression deliberately
 # never does so the warm-up stays green independently of the puzzle (CLAUDE.md
@@ -68,10 +75,9 @@ echo; echo "1. Extractor self-test (tools/gds_extract.py)"; hr
 # package.json's `npm test`, which no CI step invokes, so the synthetic
 # unconnected-pin and supply-short hard-error cases — covered by nothing else —
 # ran in no CI path.
-"$ROOT/tools/test-extract"
+"$ROOT/tools/test-extract" --puzzle-verilog "$BUILD/puzzle-extract.v"
 
-echo; echo "2. tools/extract -> compare against evidence/puzzle-extracted.v"; hr
-"$ROOT/tools/extract" "$LAYOUT" -o "$BUILD/puzzle-extract.v"
+echo; echo "2. compare step 1's build/puzzle-extract.v against evidence/puzzle-extracted.v"; hr
 "$ROOT/tools/compare" "$BUILD/puzzle-extract.v" "$GOLDEN"
 "$ROOT/tools/floating-nets" "$BUILD/puzzle-extract.v"
 
