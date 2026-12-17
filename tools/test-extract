@@ -38,7 +38,7 @@ smoke test's extraction instead of running `tools/extract` on
 test its layout names, so pairing one with the other layout is a usage
 error.
 
-Nine families of check:
+Ten families of check:
 
 * **Synthetic, well-formed** -- two tiny in-memory standard-cell instances
   (one plain, one placed with a 180-degree rotation -- the "highest-risk
@@ -66,6 +66,12 @@ Nine families of check:
   from other datatypes, nothing from the `other` instance; and the class
   buckets returned with the regions must hold every placement once, in
   placement order, the `other` instance included (issue #275).
+* **Synthetic, island index keyed by polygon** -- `gds_extract._LayerIslands`
+  on a region of three disjoint islands, one with a hole (issue #311). The
+  index is keyed by the polygons `build` holds in island-ID order and
+  serializes none of them, nor any hit; the ordered ids are checked for a
+  query straddling a hole's edge, one entirely inside the hole (no hit), one
+  hitting two islands, an edge touch and a corner touch.
 * **Synthetic, placements classified once** -- `gds_extract.classify`
   counted across a whole `gds_extract.extract` on the region fixture
   (issue #275): once per top-level placement, because the walk that gathers
@@ -618,6 +624,105 @@ def test_gather_regions_resolves_layer_indices_once() -> None:
     )
 
 
+def test_island_index_keyed_by_polygon() -> None:
+    """`gds_extract._LayerIslands` resolves each hit of `Region.interacting` to
+    its island id through the polygon itself (issue #311).
+
+    The index is keyed by the polygons `build` holds in island-ID order, and
+    every hit comes from a second iteration of the same region, so the lookup
+    stands on equality between the two. A polygon with a hole and a query
+    hitting two islands are the cases that equality has to survive. Neither
+    building the index nor resolving a hit serializes a polygon.
+    """
+    import gds_extract as ge
+
+    raw = db.Region()
+    holed = db.Polygon(db.Box(0, 0, 300, 300))
+    holed.insert_hole(db.Box(100, 100, 200, 200))
+    raw.insert(holed)
+    raw.insert(db.Box(400, 0, 500, 100))
+    raw.insert(db.Box(400, 300, 500, 400))
+
+    classes = (db.Polygon, db.PolygonWithProperties)
+    originals = [cls.to_s for cls in classes]
+    serializations = [0]
+
+    def _counting(real):
+        def _to_s(self):
+            serializations[0] += 1
+            return real(self)
+
+        return _to_s
+
+    for cls, real in zip(classes, originals):
+        cls.to_s = _counting(real)
+    try:
+        islands = ge._LayerIslands.build(67, raw)
+        hole_edge = islands.query(db.Box(150, 150, 250, 250))
+        in_hole = islands.query(db.Box(150, 150, 160, 160))
+        spanning = islands.query(db.Box(450, 50, 460, 350))
+        edge_touch = islands.query(db.Box(500, 0, 600, 100))
+        corner_touch = islands.query(db.Box(500, 100, 600, 200))
+    finally:
+        for cls, real in zip(classes, originals):
+            cls.to_s = real
+
+    def _corners(p) -> tuple[int, int, int, int]:
+        b = p.bbox()
+        return (b.left, b.bottom, b.right, b.top)
+
+    id_of = {_corners(p): i for i, p in enumerate(islands.polygons)}
+    holed_id = id_of[(0, 0, 300, 300)]
+    lower_id, upper_id = id_of[(400, 0, 500, 100)], id_of[(400, 300, 500, 400)]
+    detail = f"holed={holed_id} lower={lower_id} upper={upper_id}"
+    index = getattr(islands, "index_by_polygon", None)
+
+    check(
+        "islands: three disjoint islands, the holed one merged with its hole intact",
+        sorted(p.holes() for p in islands.polygons) == [0, 0, 1],
+        f"{[p.holes() for p in islands.polygons]} holes",
+    )
+    check(
+        "islands: the index is keyed by the polygons held in island-ID order",
+        index is not None
+        and len(index) == len(islands.polygons)
+        and all(k is p for k, p in zip(index, islands.polygons)),
+        "no index_by_polygon on _LayerIslands"
+        if index is None
+        else f"{len(index)} keys for {len(islands.polygons)} polygons",
+    )
+    check(
+        "islands: building the index and resolving every hit serialize no polygon",
+        serializations[0] == 0,
+        f"{serializations[0]} to_s() calls",
+    )
+    check(
+        "islands: a query straddling the edge of a hole resolves to that island's id",
+        hole_edge == [holed_id],
+        f"{hole_edge} ({detail})",
+    )
+    check(
+        "islands: a query entirely inside a hole hits nothing",
+        in_hole == [],
+        f"{in_hole} ({detail})",
+    )
+    check(
+        "islands: a query hitting two islands returns both ids in island order",
+        spanning == sorted((lower_id, upper_id)),
+        f"{spanning} ({detail})",
+    )
+    check(
+        "islands: a query touching along an edge resolves to that island's id",
+        edge_touch == [lower_id],
+        f"{edge_touch} ({detail})",
+    )
+    check(
+        "islands: a query touching at a corner resolves to that island's id",
+        corner_touch == [lower_id],
+        f"{corner_touch} ({detail})",
+    )
+
+
 def test_placements_classified_once() -> None:
     """`extract` classifies each top-level placement exactly once (issue #275).
 
@@ -1115,10 +1220,13 @@ def main(argv: list[str] | None = None) -> int:
         print("\n5. Synthetic, region gathering in isolation (layer indices resolved once)")
         test_gather_regions_resolves_layer_indices_once()
 
-        print("\n6. Synthetic, placements classified once per extraction")
+        print("\n6. Synthetic, island index keyed by polygon (hole, two-island query, touches)")
+        test_island_index_keyed_by_polygon()
+
+        print("\n7. Synthetic, placements classified once per extraction")
         test_placements_classified_once()
 
-        print("\n7. Synthetic, contacted internal pads (poly-joined pad, missing-contact and tie controls)")
+        print("\n8. Synthetic, contacted internal pads (poly-joined pad, missing-contact and tie controls)")
         test_contacted_internal_pads()
         test_joined_pad_labels()
         test_met1_pin_to_poly()
@@ -1126,11 +1234,11 @@ def main(argv: list[str] | None = None) -> int:
     layouts = (
         (
             "warmup", _smoke_warmup, args.warmup_verilog,
-            "8. Real-file smoke test (warm-up: exact histogram + tools/compare EQUIVALENT)",
+            "9. Real-file smoke test (warm-up: exact histogram + tools/compare EQUIVALENT)",
         ),
         (
             "puzzle", _smoke_puzzle, args.puzzle_verilog,
-            "9. Real-file smoke test (puzzle: counts, ports and the Run 5 pad join; no ground truth)",
+            "10. Real-file smoke test (puzzle: counts, ports and the Run 5 pad join; no ground truth)",
         ),
     )
     with ExitStack() as scratch:
@@ -1158,7 +1266,7 @@ def main(argv: list[str] | None = None) -> int:
                 artifact = (staged, destination)
 
         if not args.smoke_only:
-            print("\n10. CLI GDS-open failure paths (no such file / could not read)")
+            print("\n11. CLI GDS-open failure paths (no such file / could not read)")
             test_cli_open_failures()
 
         if artifact is not None and not any(status == FAIL for _, status, _ in results):
