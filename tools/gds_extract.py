@@ -255,32 +255,27 @@ def _gather_regions(layout, top) -> tuple[dict[int, db.Region], dict[int, db.Reg
     conductor_raw = {L: db.Region() for L in CONDUCTOR_LAYERS}
     via_raw = {L: db.Region() for L in VIA_LAYERS}
 
-    def _insert_all(cell, trans, layer: int, datatype: int, dest: db.Region) -> None:
-        li = layout.layer(layer, datatype)
-        for shape in cell.each_shape(li):
-            if shape.is_text():
-                continue
-            poly = shape.polygon
-            if poly is None:
-                continue
-            dest.insert(poly if trans is None else poly.transformed(trans))
+    layer_targets = [(layout.layer(L, 20), conductor_raw[L]) for L in CONDUCTOR_LAYERS]
+    layer_targets += [(layout.layer(L, 44), via_raw[L]) for L in VIA_LAYERS]
 
-    for L in CONDUCTOR_LAYERS:
-        _insert_all(top, None, L, 20, conductor_raw[L])
-    for L in VIA_LAYERS:
-        _insert_all(top, None, L, 44, via_raw[L])
+    def _insert_all(cell, trans) -> None:
+        for li, dest in layer_targets:
+            for shape in cell.each_shape(li):
+                if shape.is_text():
+                    continue
+                poly = shape.polygon
+                if poly is None:
+                    continue
+                dest.insert(poly if trans is None else poly.transformed(trans))
+
+    _insert_all(top, None)
 
     for inst in top.each_inst():
         if classify(inst.cell.name) == InstanceClass.OTHER:
             # Confirmed empirically to carry no shapes on any layer this
             # module reads (`tools/README.md`) -- nothing to contribute.
             continue
-        t = inst.trans
-        cell = inst.cell
-        for L in CONDUCTOR_LAYERS:
-            _insert_all(cell, t, L, 20, conductor_raw[L])
-        for L in VIA_LAYERS:
-            _insert_all(cell, t, L, 44, via_raw[L])
+        _insert_all(inst.cell, inst.trans)
 
     return conductor_raw, via_raw
 
