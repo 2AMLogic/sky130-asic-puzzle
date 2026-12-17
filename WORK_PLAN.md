@@ -7,7 +7,7 @@ overwritten wholesale on each update — do not hand-edit it. See
 maintained.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-17T11:44:47Z (snapshot; compare against live labels)_
+_Generated: 2026-12-17T12:56:41Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -24,7 +24,7 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-- **#289**: Account for contacted internal pads in the puzzle reference extractor
+_None._
 
 ## Ready
 
@@ -42,10 +42,8 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#269**: Run the layout-independent extractor checks once in CI
-- **#273**: Reuse B-side signatures within each comparator branch decision
-- **#289**: Account for contacted internal pads in the puzzle reference extractor
-- **#292**: Collect net propagation candidates during neighbourhood validation
+- **#300**: Sort each successor list once in the structural component traversal
+- **#307**: Count fill cells directly when indexing a netlist for comparison
 
 ## PRs Awaiting Review
 
@@ -57,13 +55,14 @@ _None._
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#308**: perf: sort each successor list once in the structural SCC traversal — closes #300
+- **#309**: perf: count fill instances by cell instead of retaining records — closes #307
 
 ## Proposed
 
 Issues carrying `loom:curated`.
 
-- **#289**: Account for contacted internal pads in the puzzle reference extractor *(curated)*
+_None._
 
 ## Proposed (Architect / Hermit)
 
@@ -79,13 +78,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 1 |
+| Important | 0 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 4 |
+| In Progress (`loom:building`) | 2 |
 | Held, no other bucket | 1 |
 | PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 0 |
-| Curated | 1 |
+| Approved PRs awaiting merge | 2 |
+| Curated | 0 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
