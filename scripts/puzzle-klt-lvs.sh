@@ -135,16 +135,28 @@ run_lvs "$PROBE_REFERENCE" "$BUILD/puzzle-klt-lvs-probe.json" "probe(bus-port)" 
 # the script and leaves any previously installed envelope untouched.
 echo
 echo "Stage 2: evidence/puzzle-extracted.v as committed"
-# Written under build/ first so a run that produces no report leaves no
-# zero-byte placeholder in the committed evidence/ tree.
-STAGED="$BUILD/puzzle-klt-lvs-01.json"
-rc=0
-run_lvs "$REFERENCE" "$STAGED" "puzzle-extracted.v" || rc=$?
-if [ "$rc" -ne 0 ]; then
-  echo "puzzle-klt-lvs: nothing installed to evidence/" >&2
-  exit "$rc"
-fi
-cp "$STAGED" evidence/puzzle-klt-lvs-01.json
+# Staged in a private directory under evidence/ (#301), the warm-up's
+# publication pattern. run_lvs truncates the envelope path before klt
+# answers, a failed request included, so with one fixed path for every run a
+# failed run could empty another run's validated report before it was
+# copied. Nothing is elided (the reference is this repo's own), so the
+# staged report is the envelope: once run_lvs has accepted and summarised
+# it, a rename on the evidence filesystem puts it in place. A run that
+# produces no report takes its directory with it and leaves no zero-byte
+# placeholder in the committed tree.
+publish_report() (
+  local out="evidence/puzzle-klt-lvs-01.json" publish_dir staged rc=0
+  publish_dir="$(mktemp -d evidence/.puzzle-klt-lvs.XXXXXX)"
+  trap 'rm -rf -- "$publish_dir"' EXIT
+  staged="$publish_dir/${out##*/}"
+  run_lvs "$REFERENCE" "$staged" "puzzle-extracted.v" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "puzzle-klt-lvs: nothing installed to evidence/" >&2
+    exit "$rc"
+  fi
+  mv -f -- "$staged" "$out"
+)
+publish_report
 echo "  envelope: evidence/puzzle-klt-lvs-01.json ($(wc -c < evidence/puzzle-klt-lvs-01.json) bytes)"
 
 # Verdict gate (#165): the fresh envelope exists now, so compare it against
