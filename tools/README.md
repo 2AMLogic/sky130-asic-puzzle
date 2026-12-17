@@ -321,17 +321,18 @@ Verilator, and is sufficient for this repo's 92-flop scale.
 | `tools/sim/seqmodel.py` | cycle-level Boolean model of a netlist: flops + topologically ordered gates (stage 7) |
 | `tools/sim/selftest_seqmodel.py` | self-tests `seqmodel.py`'s clock-path checks on six inline netlists (a direct and a buffered clock build the expected model; an undriven clock net, an inverter and a clock cycle raise their exact `ModelError`; a design with no flip-flop builds with no clock walk), counts instance-list scans in `build_model()` to pin the one clock-path index shared by every flip-flop (issue #245: two scans with flip-flops, one without, plus a control that patches the per-flip-flop rebuild back in), and checks that a gate with an input pin left unconnected raises a `ModelError` naming the instance, the cell and the pin rather than a raw `KeyError` (issue #254); needs no PDK, `iverilog`, `python-sat` or `puzzle/` file |
 | `tools/sim/structure.py` | flip-flop-level structural analysis: does the state decompose? (stage 7) |
+| `tools/sim/selftest_structure.py` | self-tests `structure.py`'s `analyze()` on three models built in memory (two shift registers with hold stages, a cluster with feedback and a counter broadcast to a shift chain build the expected `StructureReport`, field for field), checks 1,000 seeded models against the report as the pre-#299 code wrote it — every cone rebuilding the gate-output index and the primary-input set — and counts gate-list iterations to pin the one depth-and-index pass, with a control on that per-cone reference (issue #299); needs no PDK, `iverilog`, `python-sat` or `puzzle/` file |
 | `tools/sim/bmc.py` | bounded model checking — CNF unrolling + SAT (stage 7) |
 | `tools/sim/solve.py` | the model → structure → solve → verify-by-simulation pipeline (stage 7) |
 | `tools/sim/run_solve.py` | CLI for that pipeline |
 | `tools/sim/selftest_solve.py` | known-answer self-test of the whole solver stack against the warm-up |
 
 Which of these run in CI: `scripts/sim-selftests.sh` (issue #108) gates
-`selftest_pdk`, `selftest_seqmodel`, `selftest_tracediff`,
-`selftest_testbench`, `selftest_answer`, `selftest_portmap`,
-`selftest_celltable` (gated in by issue #122), `selftest_replay` and
-`selftest_solve` (gated in by issue #118), plus the directed
-`run_warmup_directed` run — the shift-load
+`selftest_pdk`, `selftest_seqmodel`, `selftest_structure`,
+`selftest_tracediff`, `selftest_testbench`, `selftest_answer`,
+`selftest_portmap`, `selftest_celltable` (gated in by issue #122),
+`selftest_replay` and `selftest_solve` (gated in by issue #118), plus the
+directed `run_warmup_directed` run — the shift-load
 protocol's semantic gate, whose cases carry `expected_s` from `A + B == 496`
 (`selftest_replay` alone cannot catch a protocol mutation: it records and
 replays against the same netlist, so both sides move together). CI runs the
@@ -535,6 +536,18 @@ instance, the cell and the pin, not a raw `KeyError`, issue #254. No PDK,
 
 ```sh
 python3 -m tools.sim.selftest_seqmodel
+```
+
+Structural-report self-test (three models built in memory pin the
+`StructureReport` that two shift registers, a feedback cluster and a
+broadcast counter build, field for field; 1,000 seeded models give the report
+the pre-#299 code wrote, with every cone rebuilding the gate-output index and
+the primary-input set, and a gate-list iteration count pins the one
+depth-and-index pass — with a control on that per-cone reference; no PDK,
+`iverilog`, `python-sat` or fetched file required):
+
+```sh
+python3 -m tools.sim.selftest_structure
 ```
 
 All of the above except `selftest_cli` run in CI via
