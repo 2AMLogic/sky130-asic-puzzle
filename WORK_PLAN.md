@@ -7,7 +7,7 @@ overwritten wholesale on each update — do not hand-edit it. See
 maintained.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-17T09:12:03Z (snapshot; compare against live labels)_
+_Generated: 2026-12-17T09:20:00Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -42,16 +42,16 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#242**: Run the warm-up extractor smoke check once across the CI regressions
-- **#250**: Resolve extraction region layer indices once per layout
-- **#252**: Reuse signal histories during VCD replay comparison
-- **#253**: Stage warm-up LVS envelopes before replacing evidence
+- #253 Stage warm-up LVS envelopes before replacing evidence
+- #252 Reuse signal histories during VCD replay comparison
+- #250 Resolve extraction region layer indices once per layout
+- #242 Run the warm-up extractor smoke check once across the CI regressions (PR #248)
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#248**: perf: run the warm-up extractor smoke test once per CI run
+- #248 perf: run the warm-up extractor smoke test once per CI run
 
 ## Approved (Awaiting Merge)
 
@@ -63,11 +63,11 @@ _None._
 
 Issues carrying `loom:curated`.
 
-- **#254**: Report unconnected inputs as ModelError in the sequential model *(curated)*
+- #254 Report unconnected inputs as ModelError in the sequential model
 
 ## Proposed (Architect / Hermit)
 
-- **#230**: Make the puzzle LVS bus-port diagnostic opt-in *(hermit)* *(held)*
+_None._
 
 ## Epics
 
@@ -82,10 +82,10 @@ _None._
 | Important | 0 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 4 |
-| Held, no other bucket | 1 |
+| Held, no other bucket | 2 |
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 1 |
-| Architect / Hermit proposals | 1 |
+| Architect / Hermit proposals | 0 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
