@@ -15,6 +15,25 @@ updated.
 
 ### 2026-12-17
 
+- **Issue #278** (closed): Avoid scanning VCD changes during output-only replay
+- **PR #282**: perf: skip the VCD change-list pass for output-only replay
+- **Issue #275** (closed): Classify placements once during GDS extraction
+- **PR #283**: refactor: build placement class buckets in the region-gathering walk
+- **Issue #268** (closed): Remove the retired worktree:return npm command
+- **PR #271**: chore: remove the retired worktree:return npm script
+- **Issue #263** (closed): Reuse the replay recording for the warm-up clock count
+- **PR #274**: perf: reuse the replay recording for the warm-up clock count
+- **Issue #266** (closed): Collect replay testbench input changes in one VCD pass
+- **PR #272**: perf: collect replay testbench input changes in one VCD pass
+- **Issue #262** (closed): Share simulator prerequisite checks between solver skips and CI failures
+- **PR #270**: refactor: derive sim-selftests skip and strict diagnostics together
+- **Issue #261** (closed): Use one open_pdks commit pin for CI cache and provisioning
+- **PR #267**: fix: pin the CI open_pdks commit once for cache and install
+- **Issue #253** (closed): Stage warm-up LVS envelopes before replacing evidence
+- **PR #258**: fix: stage warm-up klt lvs reports before installing to evidence
+- **Issue #242** (closed): Run the warm-up extractor smoke check once across the CI regressions
+- **PR #248**: perf: run the warm-up extractor smoke test once per CI run
+
 - **PR #260**: perf: build each output history once per VCD replay comparison
 - **PR #259**: fix: report unconnected gate inputs as ModelError, not KeyError
 - **PR #257**: perf: resolve extractor layer indices once per layout
