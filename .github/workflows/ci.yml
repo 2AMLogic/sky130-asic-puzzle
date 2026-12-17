@@ -150,6 +150,18 @@ jobs:
         # plus mutation-generation failure.
         run: ./scripts/test-extraction-mutation-check.sh
 
+      - name: klt lvs report runner selftest (no PDK, no klt, no puzzle files)
+        # issue #253: scripts/warmup-klt-lvs.sh wrote klt stdout straight into
+        # evidence/, so an exit-1 error envelope replaced the committed 01
+        # report and then raised a traceback. Both recording scripts now stage
+        # through scripts/lib/klt-lvs-report.sh. This runs each over a scratch
+        # repo with a klt double (exit-0 and exit-3 reports, an exit-1 error,
+        # an exit-4 crash) and asserts that a failed request leaves the
+        # committed envelope byte-identical, that the warm-up still elides
+        # reference names, that --check-only rewrites nothing, and that the
+        # puzzle probe still falls through to the committed reference.
+        run: ./scripts/test-klt-lvs-report.sh
+
       - name: Fetch upstream puzzle files
         # janestreet/asic-puzzle-2026 carries no license; these land in puzzle/,
         # which is gitignored, and are never committed (CLAUDE.md §3).

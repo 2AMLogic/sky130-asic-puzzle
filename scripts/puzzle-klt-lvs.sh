@@ -51,7 +51,9 @@
 # promote the pin, never loosen the gate. A klt lvs crash (rc > 3) and a
 # stage 2 that produces no report (a reader error, pre-#7452 klt) stay hard
 # errors: the script propagates the exit code and leaves any previously
-# installed envelope in evidence/ untouched.
+# installed envelope in evidence/ untouched. Both stages go through the shared
+# report runner, scripts/lib/klt-lvs-report.sh (#253), which stages a report
+# for a verdict exit (0 or 3) and propagates every other exit.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -69,6 +71,11 @@ PDK="${PDK:-sky130A}"
 # PDK_JSON, LIBS_REF and CELL_LEF, exiting 2 with this prefix on any missing
 # prerequisite. Sourced, so the variables land in this script's scope.
 source scripts/lib/klt-lvs-preamble.sh 'puzzle-klt-lvs'
+
+# Shared `klt lvs` report runner (scripts/lib/klt-lvs-report.sh, #253):
+# run_lvs stages a report for a verdict exit (0 or 3) and propagates every
+# other exit. Sourced, so it reads $LAYOUT_NETLIST, $TOP and $PDK set above.
+source scripts/lib/klt-lvs-report.sh 'puzzle-klt-lvs'
 
 if [ ! -f "$LAYOUT_GDS" ]; then
   ./scripts/fetch-puzzle.sh
@@ -91,34 +98,6 @@ print(f"extract: status={d['status']} nets={d['net_count']} pins={d['pin_count']
       f"cell_types={len(cells)} devices={d['device_count']}")
 print(f"  pins: {chr(32).join(pins)}")
 PY
-
-# `klt lvs` requests go in on stdin so every path is relative to the repo root,
-# the same base `klt lvs --check` resolves them against when re-run from here.
-run_lvs() {  # run_lvs <reference-path> <envelope-path> <label>
-  local ref="$1" out="$2" label="$3" rc=0
-  klt lvs - --format json > "$out" <<JSON || rc=$?
-{"layout": {"netlist": "$LAYOUT_NETLIST", "top": "$TOP"},
- "reference": {"netlist": "$ref", "top": "$TOP",
-               "form": "gate-level-verilog", "library": "sky130_fd_sc_hd",
-               "pdk": "$PDK"}}
-JSON
-  # `klt lvs --help` documents the contract: 0 is a verdict, 3 is a mismatch
-  # verdict, and 1 is a clean error that writes an {"error": ...} envelope
-  # instead of a report. So those two codes -- not the warm-up script's looser
-  # `rc <= 3`, which predates this script ever meeting a clean error -- are
-  # exactly the cases where a verdict exists to summarise.
-  if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
-    echo "puzzle-klt-lvs: klt lvs produced no report (rc=$rc) on $label -- see its error above" >&2
-    return "$rc"
-  fi
-  python3 -I - "$out" "$label" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))
-pc, bv = d["power_connectivity"], d["body_verification"]
-print(f"{sys.argv[2]}: status={d['status']} power_connectivity={pc['status']} "
-      f"body_verification={bv['status']} mismatches={d['mismatch_count']}")
-PY
-}
 
 # ---- Stage 1: the isolating probe (build/-only, never committed) ----------
 #
@@ -162,7 +141,7 @@ STAGED="$BUILD/puzzle-klt-lvs-01.json"
 rc=0
 run_lvs "$REFERENCE" "$STAGED" "puzzle-extracted.v" || rc=$?
 if [ "$rc" -ne 0 ]; then
-  echo "puzzle-klt-lvs: no report produced for $REFERENCE; nothing installed to evidence/" >&2
+  echo "puzzle-klt-lvs: nothing installed to evidence/" >&2
   exit "$rc"
 fi
 cp "$STAGED" evidence/puzzle-klt-lvs-01.json

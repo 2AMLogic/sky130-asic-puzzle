@@ -1,0 +1,294 @@
+#!/usr/bin/env bash
+# Self-test for the shared `klt lvs` report runner
+# (scripts/lib/klt-lvs-report.sh, issue #253) and the two recording scripts
+# that stage through it, scripts/warmup-klt-lvs.sh and
+# scripts/puzzle-klt-lvs.sh.
+#
+# A klt double answers each `klt lvs` request from a case directory, keyed by
+# the reference netlist's basename without its .v: exit-<ref> is the exit
+# status and report-<ref> the report to write. No report configured is the
+# shape of a clean error, whose {"error": ...} envelope goes to stderr and
+# leaves stdout empty -- evidence/puzzle-klt-lvs.md, "Stage 2". Every case
+# runs the real script over a scratch repo whose evidence/ holds copies of the
+# committed envelopes, so "left untouched" is cmp against the bytes the run
+# started with, and whose tools/lvs-verdict is a double that records being
+# reached. No PDK, no klt and no puzzle/ files required.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+
+fail=0
+pass() { printf '  ok    %s\n' "$1"; }
+err() { printf '  FAIL  %s\n' "$1" >&2; fail=1; }
+
+# ---- Scratch repo: the scripts under test, prior evidence, two doubles ------
+repo="$scratch/repo"
+pdk="$scratch/pdk"
+case_dir="$scratch/case"
+mkdir -p "$repo/scripts/lib" "$repo/tools" "$repo/evidence" "$repo/puzzle/warmup" \
+  "$scratch/bin" "$pdk/sky130_fd_sc_hd/lef"
+cp scripts/warmup-klt-lvs.sh scripts/puzzle-klt-lvs.sh "$repo/scripts/"
+cp scripts/lib/*.sh "$repo/scripts/lib/"
+# The committed envelopes are the "prior" evidence every case starts from;
+# new_case restores them before each case so `intact` is always a comparison
+# against the committed bytes, whatever an earlier case installed.
+committed=(evidence/warmup-klt-lvs-01.json evidence/warmup-klt-lvs-02.json
+  evidence/puzzle-klt-lvs-01.json)
+cp "${committed[@]}" evidence/puzzle-extracted.v "$repo/evidence/"
+# Both scripts fetch puzzle/ when their layout is absent; empty markers spare
+# the fetch. The preamble only tests the std-cell LEF with -f.
+: > "$repo/puzzle/warmup/04_final.gds"
+: > "$repo/puzzle/puzzle.gds"
+: > "$pdk/sky130_fd_sc_hd/lef/sky130_fd_sc_hd.lef"
+
+# The verdict gate both scripts exec last: records its arguments and passes.
+cat > "$repo/tools/lvs-verdict" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$KLT_DOUBLE/gate-args"
+EOF
+chmod +x "$repo/tools/lvs-verdict"
+
+cat > "$scratch/bin/klt" <<'EOF'
+#!/usr/bin/env bash
+# klt double, configured by $KLT_DOUBLE. `lvs -` logs the request on stdin to
+# requests.log, then for a reference netlist <ref> writes report-<ref> to
+# stdout and exits with exit-<ref>; with no report configured it writes an
+# error envelope to stderr, as a clean exit-1 refusal does.
+set -euo pipefail
+case "$1" in
+  --version) echo "klt double" ;;
+  pdk) printf '{"assets": {"libs_ref": "%s"}}\n' "$KLT_DOUBLE_PDK" ;;
+  extract)
+    printf '{"status": "extracted", "net_count": 1, "pin_count": 1, "device_count": 0,'
+    printf ' "abstracted_cells": [{"instance_count": 1}], "nets": [{"name": "A", "pin": true}]}\n'
+    ;;
+  lvs)
+    if [ "${2:-}" = --check ]; then echo "[OK] $3"; exit 0; fi
+    request="$(cat)"
+    printf '%s\n' "$request" >>"$KLT_DOUBLE/requests.log"
+    ref="$(printf '%s' "$request" \
+      | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["reference"]["netlist"])')"
+    base="${ref##*/}"
+    base="${base%.v}"
+    if [ -f "$KLT_DOUBLE/report-$base" ]; then
+      cat "$KLT_DOUBLE/report-$base"
+    else
+      echo '{"error": {"message": "could not convert the reference netlist"}}' >&2
+    fi
+    exit "$(cat "$KLT_DOUBLE/exit-$base")"
+    ;;
+  *) echo "klt double: unexpected arguments: $*" >&2; exit 99 ;;
+esac
+EOF
+chmod +x "$scratch/bin/klt"
+
+# Canned reports: the fields the runner summarises, the fields the warm-up
+# elides, and a SECRET marker on the reference side for the assertions.
+cat > "$scratch/match.json" <<'EOF'
+{"status": "match", "mismatch_count": 1, "error_count": 0,
+ "power_connectivity": {"status": "match"}, "body_verification": {"status": "match"},
+ "net_correspondence": [{"layout": "NET_0001", "reference": "SECRET_NET"}],
+ "mismatches": [{"category": "topology.power_only_pruned", "severity": "warning",
+                 "instance": {"layout": "INST_1", "reference": "SECRET_INSTANCE"}}],
+ "environment": {"layout_sha256": "aa", "reference_sha256": "bb"}}
+EOF
+cat > "$scratch/mismatch.json" <<'EOF'
+{"status": "mismatch", "mismatch_count": 30, "error_count": 28,
+ "power_connectivity": {"status": "mismatch"}, "body_verification": {"status": "match"},
+ "net_correspondence": [{"layout": "NET_0001", "reference": "SECRET_NET"}],
+ "mismatches": [{"category": "net.merged", "severity": "error",
+                 "instance": {"layout": "INST_1", "reference": "SECRET_INSTANCE"}}],
+ "environment": {"layout_sha256": "aa", "reference_sha256": "bb"}}
+EOF
+
+# answer <reference-stem> <exit> [<report>]: what the double returns for a
+# request against that reference.
+answer() {
+  printf '%s' "$2" > "$case_dir/exit-$1"
+  if [ "$#" -ge 3 ]; then cp "$3" "$case_dir/report-$1"; fi
+}
+
+# run_script <script> [<arg>...]: runs it in the scratch repo, from outside
+# the repo, with the double on PATH; sets CASE_RC, CASE_OUT and CASE_ERR.
+run_script() {
+  local script="$1"
+  shift
+  local rc=0
+  (cd "$scratch" && PATH="$scratch/bin:$PATH" KLT_DOUBLE="$case_dir" KLT_DOUBLE_PDK="$pdk" \
+    bash "$repo/scripts/$script" "$@" >"$scratch/out" 2>"$scratch/err") || rc=$?
+  CASE_RC=$rc
+  CASE_OUT="$(cat "$scratch/out")"
+  CASE_ERR="$(cat "$scratch/err")"
+}
+
+# new_case: a fresh case directory and pristine evidence/ in the scratch repo,
+# so `intact` is always a comparison against the committed bytes, whatever an
+# earlier case installed.
+new_case() {
+  rm -rf -- "$case_dir"
+  mkdir -p "$case_dir"
+  cp "${committed[@]}" "$repo/evidence/"
+}
+
+# intact <envelope>: the scratch repo's copy still matches the committed bytes.
+intact() { cmp "$1" "$repo/$1"; }
+
+# elided <envelope>: no reference-side identifier survives, while the layout
+# side and the hashes `klt lvs --check` reads do.
+elided() {
+  python3 -I - "$repo/$1" <<'PY'
+import json, sys
+text = open(sys.argv[1]).read()
+d = json.loads(text)
+assert "net_correspondence" not in d, "net_correspondence survived"
+assert d["mismatches"][0]["instance"] == {"layout": "INST_1", "reference": "<elided>"}
+assert d["environment"] == {"layout_sha256": "aa", "reference_sha256": "bb"}
+assert "SECRET" not in text, "a reference-side name survived"
+PY
+}
+
+# gate_reached <arg>... / gate_not_reached: whether the verdict-gate double
+# was exec'd, and with exactly these arguments.
+gate_reached() { diff <(printf '%s\n' "$@") "$case_dir/gate-args"; }
+gate_not_reached() { [ ! -e "$case_dir/gate-args" ]; }
+
+echo "klt lvs report runner self-test"
+echo "------------------------------------------------------------"
+
+# 1. Warm-up, both verdict exits (0 and 3): each staged report is elided and
+#    installed, and the pinned-verdict gate is reached with both.
+new_case
+answer 01_netlist 0 "$scratch/match.json"
+answer 02_netlist_with_power_rails 3 "$scratch/mismatch.json"
+run_script warmup-klt-lvs.sh
+if [ "$CASE_RC" -eq 0 ] \
+    && elided evidence/warmup-klt-lvs-01.json \
+    && elided evidence/warmup-klt-lvs-02.json \
+    && grep -q '^01_netlist: status=match power_connectivity=match body_verification=match mismatches=1$' <<<"$CASE_OUT" \
+    && grep -q '^02_netlist_with_power_rails: status=mismatch .*mismatches=30$' <<<"$CASE_OUT" \
+    && ! grep -q SECRET <<<"$CASE_OUT" \
+    && gate_reached evidence/warmup-klt-lvs-expected.json \
+      01:evidence/warmup-klt-lvs-01.json 02:evidence/warmup-klt-lvs-02.json; then
+  pass "warm-up installs elided reports for exit 0 and exit 3, then reaches the gate"
+else
+  err "warm-up verdict exits (rc=$CASE_RC, stdout=$CASE_OUT, stderr=$CASE_ERR)"
+fi
+# The request both scripts send names repo-relative paths, the base `klt lvs
+# --check` resolves them against when re-run from the repo root.
+if grep -q '"netlist": "build/warmup-klt-lvs.spice"' "$case_dir/requests.log" \
+    && grep -q '"netlist": "puzzle/warmup/01_netlist.v"' "$case_dir/requests.log" \
+    && grep -q '"netlist": "puzzle/warmup/02_netlist_with_power_rails.v"' "$case_dir/requests.log" \
+    && grep -q '"pdk": "sky130A"' "$case_dir/requests.log" \
+    && ! grep -qF "$scratch" "$case_dir/requests.log"; then
+  pass "warm-up request carries repo-relative paths and the PDK variant"
+else
+  err "warm-up request shape ($(cat "$case_dir/requests.log"))"
+fi
+
+# 2. Warm-up, exit 1 on the first reference: an error envelope is not a
+#    report. Both committed envelopes stay byte-identical, the code propagates
+#    with the reference named, the second reference is never requested, and
+#    nothing is parsed as a report.
+new_case
+answer 01_netlist 1
+run_script warmup-klt-lvs.sh
+if [ "$CASE_RC" -eq 1 ] \
+    && intact evidence/warmup-klt-lvs-01.json \
+    && intact evidence/warmup-klt-lvs-02.json \
+    && grep -q 'rc=1' <<<"$CASE_ERR" && grep -q '01_netlist.v' <<<"$CASE_ERR" \
+    && ! grep -q Traceback <<<"$CASE_ERR" \
+    && ! grep -q '02_netlist_with_power_rails' "$case_dir/requests.log" \
+    && gate_not_reached; then
+  pass "warm-up exit-1 error leaves both committed envelopes intact, exits 1"
+else
+  err "warm-up exit-1 error (rc=$CASE_RC, stdout=$CASE_OUT, stderr=$CASE_ERR)"
+fi
+
+# 3. Warm-up, exit 4 on the second reference: a crash propagates its code and
+#    leaves that envelope byte-identical. The first report, already elided and
+#    installed, is kept; the gate is not reached.
+new_case
+answer 01_netlist 0 "$scratch/match.json"
+answer 02_netlist_with_power_rails 4
+run_script warmup-klt-lvs.sh
+if [ "$CASE_RC" -eq 4 ] \
+    && intact evidence/warmup-klt-lvs-02.json \
+    && elided evidence/warmup-klt-lvs-01.json \
+    && grep -q 'rc=4' <<<"$CASE_ERR" \
+    && grep -q '02_netlist_with_power_rails.v' <<<"$CASE_ERR" \
+    && gate_not_reached; then
+  pass "warm-up exit-4 crash propagates 4 and leaves its envelope intact"
+else
+  err "warm-up exit-4 crash (rc=$CASE_RC, stdout=$CASE_OUT, stderr=$CASE_ERR)"
+fi
+
+# 4. Puzzle, exit 1 on the probe and 3 on the committed reference (#92, #230):
+#    the probe's failure is reported and falls through. Stage 2's mismatch
+#    report is installed verbatim (this reference is the repo's own, nothing is
+#    elided) and the gate is reached with it.
+new_case
+answer puzzle-klt-lvs-busport 1
+answer puzzle-extracted 3 "$scratch/mismatch.json"
+run_script puzzle-klt-lvs.sh
+if [ "$CASE_RC" -eq 0 ] \
+    && grep -q 'rc=1' <<<"$CASE_ERR" && grep -q 'probe failed' <<<"$CASE_ERR" \
+    && cmp "$scratch/mismatch.json" "$repo/evidence/puzzle-klt-lvs-01.json" \
+    && grep -q '^puzzle-extracted.v: status=mismatch .*mismatches=30$' <<<"$CASE_OUT" \
+    && gate_reached evidence/puzzle-klt-lvs-expected.json 01:evidence/puzzle-klt-lvs-01.json; then
+  pass "puzzle probe failure falls through to the committed reference and its gate"
+else
+  err "puzzle probe failure (rc=$CASE_RC, stdout=$CASE_OUT, stderr=$CASE_ERR)"
+fi
+# The same runner assembles the puzzle's two requests, probe first and then
+# the committed reference, every path relative to the repo root.
+probe_line="$(grep -n 'puzzle-klt-lvs-busport.v' "$case_dir/requests.log" | cut -d: -f1)"
+stage2_line="$(grep -n '"netlist": "evidence/puzzle-extracted.v"' "$case_dir/requests.log" | cut -d: -f1)"
+if grep -q '"netlist": "build/puzzle-klt-lvs.spice"' "$case_dir/requests.log" \
+    && [ "$(grep -c '"layout"' "$case_dir/requests.log")" -eq 2 ] \
+    && [ -n "$probe_line" ] && [ -n "$stage2_line" ] && [ "$probe_line" -lt "$stage2_line" ] \
+    && ! grep -qF "$scratch" "$case_dir/requests.log"; then
+  pass "puzzle requests carry repo-relative paths, probe before committed reference"
+else
+  err "puzzle request shape ($(cat "$case_dir/requests.log"))"
+fi
+
+# 5. Puzzle, exit 1 on the committed reference (the pre-#7452 reader error):
+#    the committed envelope stays byte-identical and the gate is not reached.
+new_case
+answer puzzle-klt-lvs-busport 0 "$scratch/match.json"
+answer puzzle-extracted 1
+run_script puzzle-klt-lvs.sh
+if [ "$CASE_RC" -eq 1 ] \
+    && intact evidence/puzzle-klt-lvs-01.json \
+    && grep -q 'rc=1' <<<"$CASE_ERR" && grep -q 'evidence/puzzle-extracted.v' <<<"$CASE_ERR" \
+    && grep -q 'nothing installed' <<<"$CASE_ERR" \
+    && gate_not_reached; then
+  pass "puzzle exit-1 on the committed reference leaves its envelope intact, exits 1"
+else
+  err "puzzle exit-1 on committed reference (rc=$CASE_RC, stdout=$CASE_OUT, stderr=$CASE_ERR)"
+fi
+
+# 6. Warm-up --check-only (the CI path, #159) ends at `klt lvs --check` on
+#    both committed envelopes and rewrites neither.
+new_case
+run_script warmup-klt-lvs.sh --check-only
+if [ "$CASE_RC" -eq 0 ] \
+    && intact evidence/warmup-klt-lvs-01.json && intact evidence/warmup-klt-lvs-02.json \
+    && [ "$(grep -c '^\[OK\] evidence/warmup-klt-lvs-0[12].json$' <<<"$CASE_OUT")" -eq 2 ] \
+    && [ ! -e "$case_dir/requests.log" ] \
+    && gate_not_reached; then
+  pass "warm-up --check-only re-checks both committed envelopes without rewriting"
+else
+  err "warm-up --check-only (rc=$CASE_RC, stdout=$CASE_OUT, stderr=$CASE_ERR)"
+fi
+
+echo "------------------------------------------------------------"
+if [ "$fail" -ne 0 ]; then
+  echo "KLT LVS REPORT RUNNER SELF-TEST FAILED" >&2
+  exit 1
+fi
+echo "klt lvs report runner self-test passed."
