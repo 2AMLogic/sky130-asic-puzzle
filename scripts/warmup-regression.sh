@@ -27,6 +27,8 @@
 #      their full-layout (puzzle.gds) assertions run in
 #      scripts/puzzle-regression.sh, so a damaged puzzle.gds cannot redden
 #      the warm-up. With no argument (npm test) each self-test does both.
+#      Inventory and pins run their synthetic and CLI checks here once. The
+#      puzzle regression selects their real-layout checks with --smoke-only.
 #   3. The end-to-end gate — tools/test-extract's warm-up smoke test (step 4,
 #      issue #242). It extracts 04_final.gds with tools/extract once, checks
 #      the exact cell histogram and port set, and feeds its output straight

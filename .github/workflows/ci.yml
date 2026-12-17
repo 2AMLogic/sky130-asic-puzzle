@@ -231,16 +231,11 @@ jobs:
         # Runs tools/test-compare (comparator self-test + three mutation tests),
         # tools/test-inventory and tools/test-pins (inventory/pins self-tests,
         # issue #10) with --layout warmup, and the end-to-end 04_final.gds ->
-        # extract -> compare gate. That gate is tools/test-extract's warm-up
-        # smoke test (issue #242): one extraction, its exact cell histogram and
-        # port set, the comparison against 01_netlist.v, and only then the
-        # Verilog published to build/warmup-extracted.v. A missing or
-        # non-functional tools/extract is a hard failure, and so is a missing
-        # klt (--require-klt, issue #63).
-        # Warm-up files only: the self-tests run their synthetic, warm-up and
-        # CLI failure checks here and their puzzle.gds assertions in the puzzle
-        # extraction regression below (issue #238), so a damaged puzzle.gds
-        # cannot fail this step.
+        # extract -> compare gate. tools/test-extract checks the warm-up cell
+        # histogram, ports and equivalence to 01_netlist.v before publishing
+        # build/warmup-extracted.v (issue #242). --require-klt also gates the
+        # independent extraction. Only warm-up layout files are read here.
+        # Inventory and pins run their synthetic and CLI checks here once.
         run: ./scripts/warmup-regression.sh --no-fetch --require-klt
 
       - name: Warm-up LVS envelopes reproduce (klt lvs --check)
@@ -259,14 +254,11 @@ jobs:
       - name: Puzzle extraction regression
         # issue #68: puzzle.gds -> tools/extract and klt extract -> compare
         # against evidence/puzzle-extracted.v, the one-floating-net invariant,
-        # and a mutation check. tools/test-extract runs with --layout puzzle
-        # (issue #242): its synthetic and CLI failure checks and its puzzle
-        # smoke test, whose warm-up half runs only in the warm-up regression
-        # above, so 04_final.gds is extracted and compared once per run. Also
-        # runs tools/test-inventory and tools/test-pins with --layout puzzle
-        # (issue #238): the full layout's instance counts and its
-        # zero-unresolved-pins check, which the warm-up regression no longer
-        # runs. Outputs land in gitignored build/.
+        # and a mutation check. tools/test-extract --layout puzzle keeps its
+        # synthetic and CLI checks here and leaves the warm-up extraction to
+        # the warm-up regression (issue #242). Inventory and pins use --layout
+        # puzzle --smoke-only for the full layout's instance counts and
+        # zero-unresolved-pins check (issues #238, #243).
         run: ./scripts/puzzle-regression.sh --no-fetch --require-klt
 
       - name: Assert no upstream puzzle file is tracked
