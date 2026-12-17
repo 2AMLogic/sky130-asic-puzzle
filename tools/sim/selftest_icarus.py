@@ -29,6 +29,12 @@ models, no fetched netlist, no solver):
      so the report must retain the fatal line from stdout alongside it.
   5. A reference DUT that fails after the recorder opens its VCD produces
      a recording error with the simulator exit and the fatal diagnostic.
+  6. The warm-up cross-check CLI, run end to end against synthetic
+     `adder_demo` netlists: an agreeing candidate passes and a candidate
+     whose comparator is off by one fails on `S`, and in both runs the
+     recorded stimulus is parsed exactly once — the clock count comes
+     from the document the replay already parsed, not a second read of
+     the file (issue #263).
 """
 
 from __future__ import annotations
@@ -40,10 +46,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from tools.sim import run_warmup_cross_check
+from tools.sim import replay, run_warmup_cross_check
 from tools.sim.icarus import compile_and_run, report_sim_failure
 from tools.sim.solve import verify_by_simulation
 from tools.testutil import report_checks
+from tools.vcd.reader import read_vcd
 
 CLEAN_TB = """\
 module tb;
@@ -105,6 +112,76 @@ module adder_demo(input clk, rst_n, en, A, B, output S);
   initial #1 $fatal(1, "reference failed");
 endmodule
 """
+
+
+def _shift_load_adder(target: int) -> str:
+    """A behavioural `adder_demo`: two shift registers feeding a comparator.
+
+    Implements the shift-load protocol `tools/sim/directed.py` describes —
+    eight MSB-first shifts into each register on `en`, then `S` compares
+    the sum with `target` — in plain Verilog with no sky130 cells, so the
+    cross-check CLI can record and replay it with the PDK models mocked
+    away.
+    """
+    return f"""\
+`timescale 1ns/1ps
+module adder_demo(input clk, rst_n, en, A, B, output S);
+  reg [7:0] qa, qb;
+  always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      qa <= 8'h00;
+      qb <= 8'h00;
+    end else if (en) begin
+      qa <= {{qa[6:0], A}};
+      qb <= {{qb[6:0], B}};
+    end
+  end
+  assign S = ({{1'b0, qa}} + {{1'b0, qb}} == 9'd{target});
+endmodule
+"""
+
+
+def _cross_check(candidate: str, work_dir: Path) -> SimpleNamespace:
+    """Run the cross-check CLI on `candidate` against a correct reference.
+
+    Both netlists are written under `work_dir` and `main()` runs with the
+    PDK models mocked away. `read_vcd` is wrapped where the replay engine
+    and the CLI each bind it — installed on the CLI when it holds no reader
+    of its own — so every parse either side makes lands in `parsed`.
+    """
+    work_dir.mkdir(parents=True, exist_ok=True)
+    reference = work_dir / "reference.v"
+    reference.write_text(_shift_load_adder(496), encoding="utf-8")
+    candidate_path = work_dir / "candidate.v"
+    candidate_path.write_text(candidate, encoding="utf-8")
+    parsed: list[Path] = []
+
+    def counting_reader(path):
+        parsed.append(Path(path).resolve())
+        return read_vcd(path)
+
+    models = SimpleNamespace(model_files=list, describe=lambda: "fake PDK (selftest_icarus)")
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with (
+        mock.patch("tools.sim.warmup_recorder.resolve_sky130_models", return_value=models),
+        mock.patch("tools.sim.replay.resolve_sky130_models", return_value=models),
+        mock.patch.object(replay, "read_vcd", counting_reader),
+        mock.patch.object(run_warmup_cross_check, "read_vcd", counting_reader, create=True),
+        contextlib.redirect_stdout(stdout),
+        contextlib.redirect_stderr(stderr),
+    ):
+        rc = run_warmup_cross_check.main([
+            "--reference", str(reference), "--candidate", str(candidate_path),
+            "--cases", "0", "--work-dir", str(work_dir),
+        ])
+    return SimpleNamespace(
+        rc=rc,
+        stdout=stdout.getvalue(),
+        stderr=stderr.getvalue(),
+        parsed=parsed,
+        recorded=(work_dir / "recorded.vcd").resolve(),
+        simulated=(work_dir / "replay" / "sim_out.vcd").resolve(),
+    )
 
 
 def _run_tb(tb_source: str, work_dir: Path):
@@ -249,6 +326,41 @@ def main() -> int:
                        rc == 1 and (record_dir / "recorded.vcd").is_file()
                        and "error recording reference stimulus" in message
                        and "exit 1" in message and "reference failed" in message))
+
+    print("\n== cross-check CLI: agreeing candidate passes with the recording parsed once ==")
+    with tempfile.TemporaryDirectory(dir=work_root) as tmp:
+        run = _cross_check(_shift_load_adder(496), Path(tmp) / "agree")
+        recording = read_vcd(run.recorded) if run.recorded.is_file() else None
+        cycles = None
+        if recording is not None:
+            cycles = sum(1 for _t, v in recording.signal_history("clk") if v == "1")
+        ok_agree = (
+            run.rc == 0
+            and "RESULT PASS" in run.stdout
+            and f"Clock cycles covered: {cycles} (counted rising edges of clk" in run.stdout
+            and f"({recording.timescale if recording else '?'} units)" in run.stdout
+            and run.stderr == ""
+            and run.parsed == [run.recorded, run.simulated]
+        )
+        print(f"  rc={run.rc} cycles={cycles} parsed={[p.name for p in run.parsed]}")
+        checks.append(("cross-check CLI: agreeing candidate passes, recording parsed once",
+                       ok_agree))
+
+    print("\n== cross-check CLI: diverging candidate fails on S with the recording parsed once ==")
+    with tempfile.TemporaryDirectory(dir=work_root) as tmp:
+        run = _cross_check(_shift_load_adder(497), Path(tmp) / "diverge")
+        ok_diverge = (
+            run.rc == 1
+            and "RESULT FAIL — first divergence at t=" in run.stdout
+            and "signal=S\n" in run.stdout
+            and "reference (expected): 1\n" in run.stdout
+            and "candidate (actual):   0\n" in run.stdout
+            and run.stderr == ""
+            and run.parsed == [run.recorded, run.simulated]
+        )
+        print(f"  rc={run.rc} parsed={[p.name for p in run.parsed]}")
+        checks.append(("cross-check CLI: diverging candidate fails on S, recording parsed once",
+                       ok_diverge))
 
     return report_checks(checks)
 
