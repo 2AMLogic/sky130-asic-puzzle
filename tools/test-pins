@@ -45,12 +45,12 @@ Eight families of check:
   (`gds_pins._match_pin_shapes`) on a cell whose li1 layer carries three
   label occurrences, two overlapping `.pin` shapes under one label and an
   unlabelled decoy shape, run through a stand-in for the cell that counts
-  its shape walks and the candidate polygons converted to microns. However
-  many labels land on a target layer (issue #298), it is walked once and
-  each of its candidate polygons converted once per cell match, and the
-  match list must still be the per-occurrence result: the same polygons in
-  label-occurrence-then-shape order, with the redundant occurrence and the
-  decoy unmatched. A cell matched right afterwards (the well-formed cell)
+  its shape walks and the candidate polygons converted to microns. The
+  matcher walks each target layer used by a label once and converts each
+  of its candidate polygons once (issue #298). It skips the pin box on an
+  unused target layer. The match list must still contain the same polygons
+  in label-occurrence-then-shape order, with the redundant occurrence and
+  the decoy unmatched. A cell matched right afterwards (the well-formed cell)
   must be matched against its own shapes: none of the enumeration outlives
   one cell match.
 * **Synthetic, mapping-only label source** -- the mapping is the one
@@ -142,10 +142,8 @@ def _well_formed_cell(name: str = "sky130_fd_sc_hd__synth_2"):
 
 
 def _multi_label_cell(name: str = "sky130_fd_sc_hd__synthmulti_2"):
-    """The well-formed cell's four label sources, with li1 carrying what
-    makes a walk per label occurrence repeat itself (issue #298): three
-    label occurrences on that one target layer, two overlapping `.pin`
-    shapes under the first label, and a fourth shape no label lands in."""
+    """Three li1 labels share one target layer. A second target layer
+    carries a pin box but has no labels targeting it."""
     layout = db.Layout()
     layout.dbu = 0.001
     cell = layout.create_cell(name)
@@ -166,9 +164,8 @@ def _multi_label_cell(name: str = "sky130_fd_sc_hd__synthmulti_2"):
     _box(cell, layout, 68, 16, 0, -100, 100, 0)
     _label(cell, layout, 68, 5, "VGND", 50, -50)
 
-    # VPB: nwell.pin (64/16) + nwell.label (64/5)
+    # No 64/5 label targets this box.
     _box(cell, layout, 64, 16, 0, 900, 100, 1000)
-    _label(cell, layout, 64, 5, "VPB", 50, 950)
 
     # VNB: label sits at layer 64 (datatype 59), pin shape at layer 122.
     _box(cell, layout, 122, 16, 0, -100, 100, 0)
@@ -336,10 +333,10 @@ class _CountingPolygon:
 
 
 def test_matcher_enumerates_each_target_layer_once() -> None:
-    """One cell match walks each target layer's `.pin` shapes, and converts
-    each of its candidate polygons to microns, once -- however many label
-    occurrences land on that layer (issue #298) -- and still returns what a
-    walk per occurrence returns: every label is tested against every
+    """One cell match walks each used target layer's `.pin` shapes once and
+    converts each candidate polygon on those layers once (issue #298).
+    Unused target layers get zero walks and conversions. The match list is
+    the same as a walk per occurrence: every label is tested against every
     candidate, so the match list keeps its label-occurrence-then-shape
     order and neither a redundant occurrence nor an unlabelled shape adds
     a match. The enumeration lasts one cell match: a cell matched
@@ -351,32 +348,36 @@ def test_matcher_enumerates_each_target_layer_once() -> None:
     counting = _CountingCell(cell)
     counted = gds_pins._match_pin_shapes(layout, counting)
 
-    targets = sorted(set(gds_pins.PIN_TARGET_LAYER.values()))
-    pin_layers = {layer: layout.layer(layer, gds_pins.PIN_DATATYPE) for layer in targets}
     occurrences: dict[int, int] = {}
     for (layer_num, datatype), target in gds_pins.PIN_TARGET_LAYER.items():
         labels = sum(1 for s in cell.each_shape(layout.layer(layer_num, datatype)) if s.is_text())
         occurrences[target] = occurrences.get(target, 0) + labels
-    candidates = {
-        layer: sum(1 for s in cell.each_shape(li) if not s.is_text())
+    pin_layers = {layer: layout.layer(layer, gds_pins.PIN_DATATYPE) for layer in occurrences}
+    expected_conversions = sum(
+        1
         for layer, li in pin_layers.items()
-    }
+        if occurrences[layer]
+        for shape in cell.each_shape(li)
+        if shape.polygon is not None
+    )
 
     check(
-        "once per layer: each target layer's .pin shapes walked once, however many labels land "
-        "on it",
-        all(counting.walks.get(li) == 1 for li in pin_layers.values()),
+        "once per layer: one .pin walk per used target layer and zero per unused layer",
+        all(
+            counting.walks.get(li, 0) == (1 if occurrences[layer] else 0)
+            for layer, li in pin_layers.items()
+        ),
         "; ".join(
-            f"layer {layer}: {counting.walks.get(li)} walk(s) "
+            f"layer {layer}: {counting.walks.get(li, 0)} walk(s) "
             f"for {occurrences[layer]} label occurrence(s)"
             for layer, li in pin_layers.items()
         ),
     )
     check(
-        "once per layer: each candidate polygon converted to microns once per cell match",
-        counting.conversions == sum(candidates.values()),
-        f"{counting.conversions} conversion(s) for {sum(candidates.values())} candidate "
-        f"polygon(s) on {len(targets)} target layer(s)",
+        "once per layer: each candidate polygon on a used layer converted to microns once",
+        counting.conversions == expected_conversions,
+        f"{counting.conversions} conversion(s) for {expected_conversions} candidate "
+        "polygon(s) on used target layers",
     )
 
     def _key(matches) -> dict:
@@ -401,7 +402,6 @@ def test_matcher_enumerates_each_target_layer_once() -> None:
         "A": [(67, key) for key in li1_walk if key in under_a],
         "B": [(67, _box_key(200, 0, 300, 100))],
         "VGND": [(68, _box_key(0, -100, 100, 0))],
-        "VPB": [(64, _box_key(0, 900, 100, 1000))],
         "VNB": [(122, _box_key(0, -100, 100, 0))],
         "VPWR": [(68, _box_key(0, 900, 100, 1000))],
     }
@@ -580,7 +580,7 @@ def main(argv: list[str] | None = None) -> int:
         print("\n3. Synthetic, coincident two-layer pin (both views)")
         test_coincident_two_layer_pin()
 
-        print("\n4. Synthetic, matcher enumeration counted (once per target layer)")
+        print("\n4. Synthetic, matcher enumeration counted (once per used target layer)")
         test_matcher_enumerates_each_target_layer_once()
 
         print("\n5. Synthetic, mapping-only label source (both views)")
