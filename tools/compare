@@ -427,13 +427,16 @@ class Matcher:
         for j in sorted(self.b.inst):
             if j not in st.inst_ba:
                 by_cell_b[self.b.inst[j].cell].append(j)
+        by_sig_b: dict[str, dict[tuple, list[str]]] = {}
         for i in unmatched_a:
+            cell = self.a.inst[i].cell
+            if cell not in by_sig_b:
+                groups: dict[tuple, list[str]] = defaultdict(list)
+                for j in by_cell_b[cell]:
+                    groups[self._signature(self.b, st, j, False)].append(j)
+                by_sig_b[cell] = groups
             sig = self._signature(self.a, st, i, True)
-            cands = [
-                j
-                for j in by_cell_b[self.a.inst[i].cell]
-                if self._signature(self.b, st, j, False) == sig
-            ]
+            cands = by_sig_b[cell].get(sig, [])
             if best is None or len(cands) < best[0]:
                 best = (len(cands), i, cands)
             if best[0] <= 1:
