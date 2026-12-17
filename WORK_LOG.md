@@ -9,6 +9,31 @@ updated.
 
 - [2026-08](work_log/WORK_LOG_2026-08.md)
 
+### 2026-12-17
+
+- **PR #251**: perf: build the seqmodel clock-path instance index once
+- **PR #249**: test: share one fixture runner in the LVS verdict self-test
+- **PR #247**: perf: run layout-independent inventory and pin checks once in CI
+- **PR #244**: test: drop redundant direct compare cases from mutation self-test
+- **PR #241**: perf(lint): compile Python tools in one interpreter
+- **PR #239**: fix: add a layout selector to the inventory and pin self-tests
+- **PR #236**: perf: reuse extractor self-test Verilog in the puzzle regression
+- **PR #234**: refactor: derive tools/compare net-pin counts from the match groups
+- **PR #233**: chore(lint): compile Python tools in memory
+- **PR #229**: test: manage celltable selftest fixture dirs with unittest cleanup
+- **PR #228**: refactor: track driven ports directly in the reference extractor
+- **Issue #246** (closed): Share the LVS verdict self-test’s fixture runner
+- **Issue #245** (closed): Build the sequential model’s clock-path instance index once
+- **Issue #243** (closed): Run layout-independent inventory and pin checks once in CI
+- **Issue #240** (closed): Remove duplicate comparator calls in the extraction mutation self-test
+- **Issue #238** (closed): Keep full-layout smoke checks out of the warm-up gate
+- **Issue #237** (closed): Compile Python tools in one lint process
+- **Issue #235** (closed): Reuse the extractor smoke test’s Verilog in the puzzle regression
+- **Issue #232** (closed): Group corresponding net pins once in the comparator
+- **Issue #231** (closed): Compile Python tools in memory during lint
+- **Issue #227** (closed): Use one managed scratch directory per celltable fixture
+- **Issue #226** (closed): Track driven ports directly in the reference extractor
+
 ### 2026-11-29
 
 - **PR #222**: chore: resync installed Loom surfaces
