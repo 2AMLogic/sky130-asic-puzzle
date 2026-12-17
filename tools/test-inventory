@@ -16,10 +16,10 @@ warm-up regression green (issue #238).
 `--smoke-only` (opt-in, issue #243) runs only the real-file smoke tests
 `--layout` selects and drops the synthetic and CLI failure checks, which
 depend on no real layout. `scripts/warmup-regression.sh` keeps those two
-families (18 checks with `--layout warmup`) and
+families (20 checks with `--layout warmup`) and
 `scripts/puzzle-regression.sh` passes `--layout puzzle --smoke-only` (the
 5 `puzzle:` checks), so CI runs each layout-independent check once: the two
-label sets are disjoint and their union is the no-argument run's 23.
+label sets are disjoint and their union is the no-argument run's 25.
 
 Three families of check:
 
@@ -27,7 +27,8 @@ Three families of check:
   (no file on disk), covering the classification boundary cases: a `VIA_*`
   cell, a fill cell, a sequential cell, an ordinary logic cell, and a name
   that matches neither pattern (must land in `other`, never silently folded
-  into `logic`). These need no external files and no PDK.
+  into `logic`); and the census classifying each distinct cell name once
+  (issue #291). These need no external files and no PDK.
 * **Real-file smoke test** -- `tools/inventory` against
   `puzzle/warmup/04_final.gds` and `puzzle/puzzle.gds`, checked against the
   exact counts recorded in `README.md` / `spec/puzzle.md` (issue #1's
@@ -155,6 +156,59 @@ def test_synthetic_classification() -> None:
     )
 
 
+def test_census_classifies_once() -> None:
+    import gds_inventory
+    from gds_layers import InstanceClass
+
+    layout, top = _make_synthetic_top()
+    nand2 = layout.cell("sky130_fd_sc_hd__nand2_2")
+    for i in (5, 6):
+        top.insert(db.CellInstArray(nand2.cell_index(), db.Trans(db.Vector(i * 2000, 0))))
+
+    real_classify = gds_inventory.classify
+    calls: list[str] = []
+
+    def _counting_classify(cell_name):
+        calls.append(cell_name)
+        return real_classify(cell_name)
+
+    gds_inventory.classify = _counting_classify
+    try:
+        result = gds_inventory.census(layout, source="<synthetic>")
+    finally:
+        gds_inventory.classify = real_classify
+
+    distinct = sorted({inst.cell.name for inst in top.each_inst()})
+    check(
+        "census: classify once per distinct cell name (7 placements of 5 names)",
+        sorted(calls) == distinct,
+        f"{len(calls)} classify calls for {len(distinct)} distinct cell names: {calls}",
+    )
+    check(
+        "census: class counts, other cells and distinct library cells from that one walk",
+        (
+            result.total_instances,
+            result.by_class,
+            result.other_cells,
+            result.distinct_library_cells,
+        )
+        == (
+            7,
+            {
+                InstanceClass.VIA: 1,
+                InstanceClass.FILL: 1,
+                InstanceClass.SEQUENTIAL: 1,
+                InstanceClass.LOGIC: 3,
+                InstanceClass.OTHER: 1,
+            },
+            ("INTERNAL_3",),
+            3,
+        ),
+        f"total={result.total_instances} by_class={result.by_class} "
+        f"other_cells={result.other_cells} distinct_library_cells={result.distinct_library_cells}",
+    )
+
+
 # ---------------------------------------------------------------------------
 # real-file smoke test
 # ---------------------------------------------------------------------------
@@ -266,6 +320,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.smoke_only:
         print("\n1. Synthetic classification + census")
         test_synthetic_classification()
+        test_census_classifies_once()
 
     if args.layout != "puzzle":
         print("\n2. Real-file smoke test (warm-up)")
