@@ -3,17 +3,32 @@
 
 Run with no arguments:  `tools/test-extract`
 
-    tools/test-extract --puzzle-verilog FILE
+    tools/test-extract --layout warmup --warmup-verilog FILE
+    tools/test-extract --layout puzzle --puzzle-verilog FILE
 
-With `--puzzle-verilog FILE` the same checks run, and the puzzle smoke
-test's Verilog -- otherwise written to a scratch directory and discarded
-with it -- is published to FILE once that smoke test's checks have passed
-(issue #235). The JSON stays temporary; the Verilog is staged in the same
+`--layout` narrows the real-file smoke tests to one layout: `warmup` runs
+only the warm-up smoke test, `puzzle` only the puzzle smoke test. The
+synthetic and CLI failure checks run in every mode, and with no argument
+both smoke tests run (`npm test`). `scripts/warmup-regression.sh` selects
+`warmup` and `scripts/puzzle-regression.sh` selects `puzzle`, so the
+warm-up's extraction and comparison run once per CI run, on the warm-up
+side of the layout boundary of issue #238 (issue #242).
+
+With `--warmup-verilog FILE` or `--puzzle-verilog FILE` the same checks
+run, and that smoke test's Verilog -- otherwise written to a scratch
+directory and discarded with it -- is published to FILE once the smoke
+test's checks have passed (issue #235 for the puzzle, #242 for the
+warm-up). The JSON stays temporary; the Verilog is staged in the same
 per-run scratch directory and moved to FILE only afterwards, so a failed
-puzzle smoke test never writes FILE. `scripts/puzzle-regression.sh` uses
-this to feed its comparison and floating-net gate from the smoke test's
-extraction instead of running `tools/extract` on `puzzle/puzzle.gds` a
-second time.
+check never writes FILE and a file already there is left untouched.
+`scripts/warmup-regression.sh` uses `--warmup-verilog` to publish
+`build/warmup-extracted.v` from the one extraction its histogram, port and
+comparison checks read, and `scripts/puzzle-regression.sh` uses
+`--puzzle-verilog` to feed its comparison and floating-net gate from the
+smoke test's extraction instead of running `tools/extract` on
+`puzzle/puzzle.gds` a second time. Each flag publishes only for the smoke
+test its layout names, so pairing one with the other layout is a usage
+error.
 
 Six families of check:
 
@@ -40,7 +55,11 @@ Six families of check:
   `puzzle/puzzle.gds` (no ground truth to compare against -- checked for
   the counts `spec/puzzle.md`/`tools/README.md` already established:
   738 logic+sequential instances, 92 flip-flops split 84/4/4, and the
-  13 named top-level ports). SKIPPED, loudly, when `puzzle/` is absent.
+  13 named top-level ports). SKIPPED, loudly, when `puzzle/` is absent --
+  unless `--layout` named that layout, which is then required: the caller
+  asked for exactly its assertions. The warm-up smoke test prints the
+  comparator's report in full; `scripts/warmup-regression.sh` step 4 is
+  this smoke test, and that report is the record of its end-to-end check.
 * **CLI GDS-open failure paths** -- `tools/extract` against a nonexistent
   path and against an existing non-GDS file: each must exit 2 with
   `tools/extract: no such file: ...` / `tools/extract: could not read ...`
@@ -50,13 +69,15 @@ Six families of check:
 All of the above are SKIPPED, loudly, if no interpreter with an importable
 `klayout` module can be found.
 
-A run that requested `--puzzle-verilog` fails where the above would skip:
-with no importable `klayout`, or with `puzzle/puzzle.gds` absent, it cannot
-produce the artifact, and a caller waiting on FILE must not read a skip as
-success.
+A run that requested `--warmup-verilog` or `--puzzle-verilog` fails where
+the above would skip: with no importable `klayout`, or with a file that
+smoke test reads absent (`04_final.gds` and `01_netlist.v` for the warm-up,
+`puzzle.gds` for the puzzle), it cannot produce the artifact, and a caller
+waiting on FILE must not read a skip as success.
 
 Exit status: 0 if every check that ran passed, 1 otherwise -- including a
-`--puzzle-verilog` run whose artifact could not be produced.
+`--layout` run whose selected file is absent, and an artifact-producing
+run whose artifact could not be produced. 2 on a usage error.
 """
 
 from __future__ import annotations
@@ -344,10 +365,30 @@ def _run(cmd: list[str]) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def _smoke_warmup() -> None:
+def _smoke_warmup(verilog_out: str | None = None, required: bool = False) -> None:
+    """With `verilog_out` (a `--warmup-verilog` request), a missing
+    `puzzle/warmup/04_final.gds` or `01_netlist.v` is a failure rather than a
+    skip, and the Verilog this one extraction writes is moved to `verilog_out`
+    once every check here has passed. `required` (a `--layout warmup` run)
+    fails on either missing file the same way, without publishing anything.
+
+    The comparator's report is printed in full, not only kept for a failed
+    check's detail: `scripts/warmup-regression.sh` step 4 is this smoke test,
+    and the report `tools/compare` printed there before is the record of the
+    end-to-end check."""
+    needs_inputs = verilog_out is not None or required
     if not os.path.isfile(WARMUP_GDS):
-        record("warmup smoke test", SKIP, f"{WARMUP_GDS} missing -- run scripts/fetch-puzzle.sh")
+        missing = f"{WARMUP_GDS} missing -- run scripts/fetch-puzzle.sh"
+        if verilog_out is not None:
+            record(
+                "warmup smoke test",
+                FAIL,
+                f"{missing} (--warmup-verilog {verilog_out} cannot be written)",
+            )
+        else:
+            record("warmup smoke test", FAIL if required else SKIP, missing)
         return
+    results_before = len(results)
     with tempfile.TemporaryDirectory(prefix="test-extract-smoke-") as tmp:
         out_v = os.path.join(tmp, "warmup.v")
         out_json = os.path.join(tmp, "warmup.json")
@@ -390,17 +431,27 @@ def _smoke_warmup() -> None:
         ))
 
         if not os.path.isfile(WARMUP_NETLIST):
-            record("warmup: tools/compare", SKIP, f"{WARMUP_NETLIST} missing")
+            record(
+                "warmup: tools/compare",
+                FAIL if needs_inputs else SKIP,
+                f"{WARMUP_NETLIST} missing -- run scripts/fetch-puzzle.sh",
+            )
             return
         code, out, err = _run([sys.executable, COMPARE, out_v, WARMUP_NETLIST])
-        check("warmup: tools/compare reports EQUIVALENT", code == 0, (out + err).strip()[:600])
+        report = (out + err).strip()
+        if report:
+            print(report)
+        check("warmup: tools/compare reports EQUIVALENT", code == 0)
+        if verilog_out is not None and all(r[1] != FAIL for r in results[results_before:]):
+            shutil.move(out_v, verilog_out)
 
 
-def _smoke_puzzle(verilog_out: str | None = None) -> None:
+def _smoke_puzzle(verilog_out: str | None = None, required: bool = False) -> None:
     """With `verilog_out` (a `--puzzle-verilog` request), a missing
     `puzzle/puzzle.gds` is a failure rather than a skip, and the Verilog this
     one extraction writes is moved to `verilog_out` once every check here has
-    passed."""
+    passed. `required` (a `--layout puzzle` run) fails on the missing file the
+    same way, without publishing anything."""
     if not os.path.isfile(PUZZLE_GDS):
         missing = f"{PUZZLE_GDS} missing -- run scripts/fetch-puzzle.sh"
         if verilog_out is not None:
@@ -409,8 +460,8 @@ def _smoke_puzzle(verilog_out: str | None = None) -> None:
                 FAIL,
                 f"{missing} (--puzzle-verilog {verilog_out} cannot be written)",
             )
-            return
-        record("puzzle smoke test", SKIP, missing)
+        else:
+            record("puzzle smoke test", FAIL if required else SKIP, missing)
         return
     results_before = len(results)
     with tempfile.TemporaryDirectory(prefix="test-extract-smoke-") as tmp:
@@ -481,12 +532,31 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Self-test for tools/gds_extract.py (cell-level connectivity extraction).",
     )
     parser.add_argument(
+        "--layout",
+        choices=("all", "warmup", "puzzle"),
+        default="all",
+        help="real-file smoke test to run: warm-up only, puzzle only, or both (default)",
+    )
+    parser.add_argument(
+        "--warmup-verilog",
+        metavar="FILE",
+        help="publish the warm-up smoke test's Verilog to FILE once that smoke test has passed "
+        "(a missing klayout, 04_final.gds or 01_netlist.v is then a failure, not a skip)",
+    )
+    parser.add_argument(
         "--puzzle-verilog",
         metavar="FILE",
         help="publish the puzzle smoke test's Verilog to FILE once that smoke test has passed "
         "(a missing klayout or puzzle/puzzle.gds is then a failure, not a skip)",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    for other, flag, path in (
+        ("warmup", "--puzzle-verilog", args.puzzle_verilog),
+        ("puzzle", "--warmup-verilog", args.warmup_verilog),
+    ):
+        if args.layout == other and path is not None:
+            parser.error(f"{flag} needs the smoke test that --layout {other} leaves out")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -495,14 +565,22 @@ def main(argv: list[str] | None = None) -> int:
     print("=" * 60)
 
     if not KLAYOUT_OK:
-        if args.puzzle_verilog is None:
+        requested = [
+            (label, f"{flag} {path}")
+            for label, flag, path in (
+                ("warmup smoke test", "--warmup-verilog", args.warmup_verilog),
+                ("puzzle smoke test", "--puzzle-verilog", args.puzzle_verilog),
+            )
+            if path is not None
+        ]
+        if not requested:
             return skip_all_no_klayout(KLAYOUT_SKIP_REASON)
-        record(
-            "puzzle smoke test",
-            FAIL,
-            f"--puzzle-verilog {args.puzzle_verilog} requested, but klayout is not importable: "
-            f"{KLAYOUT_SKIP_REASON}",
-        )
+        for label, request in requested:
+            record(
+                label,
+                FAIL,
+                f"{request} requested, but klayout is not importable: {KLAYOUT_SKIP_REASON}",
+            )
         print("=" * 60)
         return summarize(results)
 
@@ -518,11 +596,13 @@ def main(argv: list[str] | None = None) -> int:
     print("\n4. Synthetic, spurious supply short")
     test_spurious_supply_short_is_hard_error()
 
-    print("\n5. Real-file smoke test (warm-up: exact histogram + tools/compare EQUIVALENT)")
-    _smoke_warmup()
+    if args.layout != "puzzle":
+        print("\n5. Real-file smoke test (warm-up: exact histogram + tools/compare EQUIVALENT)")
+        _smoke_warmup(args.warmup_verilog, required=args.layout == "warmup")
 
-    print("\n6. Real-file smoke test (puzzle: counts + ports, no ground truth to compare)")
-    _smoke_puzzle(args.puzzle_verilog)
+    if args.layout != "warmup":
+        print("\n6. Real-file smoke test (puzzle: counts + ports, no ground truth to compare)")
+        _smoke_puzzle(args.puzzle_verilog, required=args.layout == "puzzle")
 
     print("\n7. CLI GDS-open failure paths (no such file / could not read)")
     test_cli_open_failures()
