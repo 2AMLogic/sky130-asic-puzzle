@@ -230,8 +230,11 @@ def _expand_pin_shapes(layout, cell, raw_pins: dict[str, list[tuple[int, object]
     return expanded
 
 
-def _gather_regions(layout, top) -> tuple[dict[int, db.Region], dict[int, db.Region]]:
-    """Raw (unmerged) conductor + via regions in top-level coordinates.
+def _gather_regions(
+    layout, top
+) -> tuple[dict[int, db.Region], dict[int, db.Region], dict[str, list]]:
+    """Raw (unmerged) conductor + via regions in top-level coordinates, plus
+    the top cell's placements bucketed by `InstanceClass`.
 
     Sources: the top cell's own drawn shapes, plus **every** placed
     instance's own drawn shapes (`VIA_*` routing cells and standard cells
@@ -251,9 +254,15 @@ def _gather_regions(layout, top) -> tuple[dict[int, db.Region], dict[int, db.Reg
     other conductor layer) to `VIA_*`-instance-contributed shapes would
     silently misreport that pin (and 20 others in the same design) as
     unconnected. See `tools/README.md` "Conductor stack and via handling".
+
+    The same walk buckets every placement by `classify`, once each and in
+    `each_inst()` order, for `extract`'s statistics and pin resolution --
+    the traversal and the classification live here together. An `OTHER`
+    placement is bucketed but contributes no shapes.
     """
     conductor_raw = {L: db.Region() for L in CONDUCTOR_LAYERS}
     via_raw = {L: db.Region() for L in VIA_LAYERS}
+    by_class: dict[str, list] = {c: [] for c in InstanceClass.ALL}
 
     layer_targets = [(layout.layer(L, 20), conductor_raw[L]) for L in CONDUCTOR_LAYERS]
     layer_targets += [(layout.layer(L, 44), via_raw[L]) for L in VIA_LAYERS]
@@ -271,13 +280,15 @@ def _gather_regions(layout, top) -> tuple[dict[int, db.Region], dict[int, db.Reg
     _insert_all(top, None)
 
     for inst in top.each_inst():
-        if classify(inst.cell.name) == InstanceClass.OTHER:
+        cls = classify(inst.cell.name)
+        by_class[cls].append(inst)
+        if cls == InstanceClass.OTHER:
             # Confirmed empirically to carry no shapes on any layer this
             # module reads (`tools/README.md`) -- nothing to contribute.
             continue
         _insert_all(inst.cell, inst.trans)
 
-    return conductor_raw, via_raw
+    return conductor_raw, via_raw, by_class
 
 
 # ---------------------------------------------------------------------------
@@ -352,10 +363,8 @@ def extract(layout, source: str, top_name: str | None = None) -> ExtractionResul
     """
     top = layout.cell(layout.cell_by_name(top_name)) if top_name else layout.top_cell()
 
-    # -- 1. classify top-cell instances ------------------------------------
-    by_class: dict[str, list] = {c: [] for c in InstanceClass.ALL}
-    for inst in top.each_inst():
-        by_class[classify(inst.cell.name)].append(inst)
+    # -- 1/3/4. classify instances and gather conductor + via geometry ---------
+    conductor_raw, via_raw, by_class = _gather_regions(layout, top)
 
     stats = ExtractionStats(
         source=source,
@@ -365,8 +374,7 @@ def extract(layout, source: str, top_name: str | None = None) -> ExtractionResul
         instances_excluded_other=tuple(sorted({i.cell.name for i in by_class[InstanceClass.OTHER]})),
     )
 
-    # -- 2/3/4. gather conductor + via geometry, build islands, bridge -----
-    conductor_raw, via_raw = _gather_regions(layout, top)
+    # -- 3/4. build islands, bridge via layers ---------------------------------
     islands = {L: _LayerIslands.build(L, conductor_raw[L]) for L in CONDUCTOR_LAYERS}
 
     uf = _UnionFind()

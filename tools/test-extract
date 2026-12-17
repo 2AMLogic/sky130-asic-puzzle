@@ -30,7 +30,7 @@ smoke test's extraction instead of running `tools/extract` on
 test its layout names, so pairing one with the other layout is a usage
 error.
 
-Seven families of check:
+Eight families of check:
 
 * **Synthetic, well-formed** -- two tiny in-memory standard-cell instances
   (one plain, one placed with a 180-degree rotation -- the "highest-risk
@@ -53,9 +53,16 @@ Seven families of check:
   on a layout with a top cell, two placed standard-cell instances (plain and
   rotated 180 degrees) and an `INTERNAL_*` (`other`) instance. Each
   (layer, datatype) index must be looked up once per layout however many
-  cells contribute (issue #250), and the conductor/via regions must hold
+  cells contribute (issue #250), the conductor/via regions must hold
   exactly the top cell's and the placed cells' transformed shapes: nothing
-  from other datatypes, nothing from the `other` instance.
+  from other datatypes, nothing from the `other` instance; and the class
+  buckets returned with the regions must hold every placement once, in
+  placement order, the `other` instance included (issue #275).
+* **Synthetic, placements classified once** -- `gds_extract.classify`
+  counted across a whole `gds_extract.extract` on the region fixture
+  (issue #275): once per top-level placement, because the walk that gathers
+  the geometry is the one that buckets the placements. The `other`
+  placement must still reach the extraction statistics.
 * **Real-file smoke test** -- `tools/extract` against
   `puzzle/warmup/04_final.gds`, checked against `puzzle/warmup/01_netlist.v`
   via `tools/compare` (must report EQUIVALENT, matched fill-by-count), plus
@@ -429,10 +436,13 @@ def test_gather_regions_resolves_layer_indices_once() -> None:
 
     layout, top = _layout_for_gather_regions()
     counting = _CountingLayout(layout)
-    conductor_raw, via_raw = ge._gather_regions(counting, top)
+    conductor_raw, via_raw, by_class = ge._gather_regions(counting, top)
 
     def _shapes(region) -> list[str]:
         return sorted(p.to_s() for p in region.merged().each())
+
+    def _placement(inst) -> str:
+        return f"{inst.cell.name} {inst.trans.to_s()}"
 
     def _expected(boxes) -> list[str]:
         region = db.Region()
@@ -473,6 +483,68 @@ def test_gather_regions_resolves_layer_indices_once() -> None:
             not wrong,
             f"layer -> (got, expected): {wrong}",
         )
+
+    placement_order = [_placement(inst) for inst in top.each_inst()]
+    bucketed = {cls: [_placement(i) for i in insts] for cls, insts in by_class.items()}
+    expected_buckets = {
+        "logic": placement_order[:2],
+        "sequential": [],
+        "fill": [],
+        "via": [],
+        "other": placement_order[2:],
+    }
+    check(
+        "gather: class buckets returned with the regions hold every placement once, in "
+        "placement order (the 'other' placement kept for the statistics)",
+        bucketed == expected_buckets,
+        f"class -> placements: {bucketed}; placement order: {placement_order}",
+    )
+
+
+def test_placements_classified_once() -> None:
+    """`extract` classifies each top-level placement exactly once (issue #275).
+
+    The walk that gathers the conductor/via geometry builds the class
+    buckets, so no second walk re-classifies the same placements for the
+    extraction statistics and the pin resolution. `gds_extract.classify` is
+    counted across a whole `extract` because that is where the duplicate
+    walk lived, and the fixture's `other` placement must still be reported
+    although it contributes no geometry.
+    """
+    import gds_extract as ge
+
+    layout, top = _layout_for_gather_regions()
+    placements = sum(1 for _ in top.each_inst())
+    real_classify = ge.classify
+    calls = [0]
+
+    def _counting_classify(cell_name):
+        calls[0] += 1
+        return real_classify(cell_name)
+
+    ge.classify = _counting_classify
+    try:
+        stats = ge.extract(layout, source="<synthetic>", top_name=top.name).stats
+    finally:
+        ge.classify = real_classify
+
+    check(
+        "classify once: one gds_extract.classify call per top-level placement "
+        "(buckets and geometry come from the same walk)",
+        calls[0] == placements,
+        f"{calls[0]} calls for {placements} placements",
+    )
+    check(
+        "classify once: the 'other' placement still reaches the extraction statistics",
+        (
+            stats.instances_total,
+            stats.instances_by_class,
+            stats.instances_excluded_other,
+        )
+        == (placements, {"logic": 2, "other": 1}, ("INTERNAL_9",)),
+        f"total={stats.instances_total} by_class={stats.instances_by_class} "
+        f"excluded_other={stats.instances_excluded_other}",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -680,14 +752,17 @@ def main(argv: list[str] | None = None) -> int:
     print("\n5. Synthetic, region gathering in isolation (layer indices resolved once)")
     test_gather_regions_resolves_layer_indices_once()
 
+    print("\n6. Synthetic, placements classified once per extraction")
+    test_placements_classified_once()
+
     layouts = (
         (
             "warmup", _smoke_warmup, args.warmup_verilog,
-            "6. Real-file smoke test (warm-up: exact histogram + tools/compare EQUIVALENT)",
+            "7. Real-file smoke test (warm-up: exact histogram + tools/compare EQUIVALENT)",
         ),
         (
             "puzzle", _smoke_puzzle, args.puzzle_verilog,
-            "7. Real-file smoke test (puzzle: counts + ports, no ground truth to compare)",
+            "8. Real-file smoke test (puzzle: counts + ports, no ground truth to compare)",
         ),
     )
     with ExitStack() as scratch:
@@ -714,7 +789,7 @@ def main(argv: list[str] | None = None) -> int:
             if destination is not None:
                 artifact = (staged, destination)
 
-        print("\n8. CLI GDS-open failure paths (no such file / could not read)")
+        print("\n9. CLI GDS-open failure paths (no such file / could not read)")
         test_cli_open_failures()
 
         if artifact is not None and not any(status == FAIL for _, status, _ in results):
