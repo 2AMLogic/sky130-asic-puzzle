@@ -3,6 +3,17 @@
 
 Run with no arguments:  `tools/test-pins`
 
+    tools/test-pins --layout warmup
+    tools/test-pins --layout puzzle
+
+`--layout` narrows the real-file smoke test to one layout: `warmup` runs
+only the `04_final.gds` cells, `puzzle` only the `puzzle.gds` cells. The
+synthetic and CLI failure checks run in every mode, and with no argument
+both layouts run (`npm test`). `scripts/warmup-regression.sh` selects
+`warmup` and `scripts/puzzle-regression.sh` selects `puzzle`, so a damaged
+`puzzle/puzzle.gds` fails the puzzle regression and leaves the warm-up
+regression green (issue #238).
+
 Six families of check:
 
 * **Synthetic, well-formed** -- a tiny in-memory cell built with KLayout's
@@ -37,7 +48,8 @@ twin on the other.
 * **Real-file smoke test** -- `tools/pins` against every `sky130_fd_sc_hd`
   cell used by `puzzle/warmup/04_final.gds` and `puzzle/puzzle.gds`, asserting
   zero unresolved pins (issue #1's acceptance criterion). SKIPPED, loudly,
-  when `puzzle/` is absent.
+  when `puzzle/` is absent -- unless `--layout` named that layout, which is
+  then required: the caller asked for exactly its assertions.
 * **CLI GDS-open failure paths** -- `tools/pins` against a nonexistent path
   and against an existing non-GDS file: each must exit 2 with
   `tools/pins: no such file: ...` / `tools/pins: could not read ...`
@@ -47,11 +59,13 @@ twin on the other.
 All of the above are SKIPPED, loudly, if no interpreter with an importable
 `klayout` module can be found.
 
-Exit status: 0 if every check that ran passed, 1 otherwise.
+Exit status: 0 if every check that ran passed, 1 otherwise -- including a
+`--layout` run whose selected file is absent.
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 import subprocess
 import sys
@@ -60,7 +74,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
-from testutil import SKIP, _box, _label, check_cli_open_failures, make_tracker, require_klayout, skip_all_no_klayout, summarize
+from testutil import FAIL, SKIP, _box, _label, check_cli_open_failures, make_tracker, require_klayout, skip_all_no_klayout, summarize
 
 PINS = os.path.join(HERE, "pins")
 WARMUP_GDS = os.path.join(ROOT, "puzzle", "warmup", "04_final.gds")
@@ -265,9 +279,9 @@ def _run_pins(gds_path: str) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def _smoke_test(label: str, gds_path: str, expected_cells: int) -> None:
+def _smoke_test(label: str, gds_path: str, expected_cells: int, required: bool = False) -> None:
     if not os.path.isfile(gds_path):
-        record(label, SKIP, f"{gds_path} missing -- run scripts/fetch-puzzle.sh")
+        record(label, FAIL if required else SKIP, f"{gds_path} missing -- run scripts/fetch-puzzle.sh")
         return
     code, stdout, stderr = _run_pins(gds_path)
     check(f"{label}: exit 0 (zero unresolved pins)", code == 0, stderr.strip()[:300])
@@ -296,7 +310,22 @@ def test_cli_open_failures() -> None:
     check_cli_open_failures(check, PINS, "tools/pins", "test-pins-open-fail-")
 
 
-def main() -> int:
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="tools/test-pins",
+        description="Self-test for tools/gds_pins.py (label-to-shape pin association).",
+    )
+    parser.add_argument(
+        "--layout",
+        choices=("all", "warmup", "puzzle"),
+        default="all",
+        help="real-file smoke test to run: warm-up only, puzzle only, or both (default)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
     print("tools/test-pins")
     print("=" * 60)
 
@@ -315,11 +344,13 @@ def main() -> int:
     print("\n4. Synthetic, deliberately corrupted (total-or-loud contract, both views)")
     test_total_or_loud()
 
-    print("\n5. Real-file smoke test (warm-up, 18 cells)")
-    _smoke_test("warmup", WARMUP_GDS, 18)
+    if args.layout != "puzzle":
+        print("\n5. Real-file smoke test (warm-up, 18 cells)")
+        _smoke_test("warmup", WARMUP_GDS, 18, required=args.layout == "warmup")
 
-    print("\n6. Real-file smoke test (puzzle, 69 cells)")
-    _smoke_test("puzzle", PUZZLE_GDS, 69)
+    if args.layout != "warmup":
+        print("\n6. Real-file smoke test (puzzle, 69 cells)")
+        _smoke_test("puzzle", PUZZLE_GDS, 69, required=args.layout == "puzzle")
 
     print("\n7. CLI GDS-open failure paths (no such file / could not read)")
     test_cli_open_failures()
