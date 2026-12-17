@@ -41,7 +41,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
-import verilog_netlist as vn
+import verilog_netlist as vn  # noqa: E402
 from testutil import PASS, FAIL, SKIP, summarize
 
 loader = importlib.machinery.SourceFileLoader("compare", os.path.join(HERE, "compare"))
@@ -202,6 +202,38 @@ TIEDWIRE_B = module(
     f" {BUF} b1 (.A(w1), .X(w1));\n"
     f" {BUF} b2 (.A(w2), .X(w2));\n"
     f" {BUF} b3 (.A(w3), .X(w3));\n"
+)
+
+
+def buffer_bank(cells: tuple[tuple[str, str], ...]) -> str:
+    body = "".join(f" {BUF} {name} (.A({src}), .X(w_{name}));\n" for name, src in cells)
+    return module(body, decls=" input i0;\n input i1;\n", ports="i0, i1")
+
+
+# Reverse declaration order so the expected picks exercise both sorted traversals.
+BANK_A = buffer_bank(
+    (
+        ("a8", "i1"),
+        ("a7", "i1"),
+        ("a6", "i1"),
+        ("a5", "i1"),
+        ("a4", "i1"),
+        ("a3", "i0"),
+        ("a2", "i0"),
+        ("a1", "i0"),
+    )
+)
+BANK_B = buffer_bank(
+    (
+        ("b8", "i1"),
+        ("b7", "i1"),
+        ("b6", "i0"),
+        ("b5", "i1"),
+        ("b4", "i0"),
+        ("b3", "i1"),
+        ("b2", "i0"),
+        ("b1", "i1"),
+    )
 )
 
 
@@ -442,6 +474,57 @@ def synthetic_checks(tmp: str) -> None:
     expect("synthetic: JSON netlist form compares against Verilog", code == 0, out)
 
 
+class RecordingMatcher(compare_mod.Matcher):
+    def __init__(self, a: compare_mod.Side, b: compare_mod.Side):
+        super().__init__(a, b)
+        self.signature_calls = {"a": 0, "b": 0}
+        self.decisions: list[tuple[tuple[str, list[str]] | None, int, int]] = []
+
+    def _signature(
+        self, side: compare_mod.Side, st: compare_mod.State, inst: str, ab: bool
+    ) -> tuple:
+        self.signature_calls["a" if ab else "b"] += 1
+        return super()._signature(side, st, inst, ab)
+
+    def _branch_candidates(self, st: compare_mod.State) -> tuple[str, list[str]] | None:
+        before = self.signature_calls["b"]
+        pick = super()._branch_candidates(st)
+        unmatched_b = len(self.b.inst) - len(st.inst_ba)
+        self.decisions.append((pick, self.signature_calls["b"] - before, unmatched_b))
+        return pick
+
+
+BANK_DECISIONS = [
+    ("a1", ["b2", "b4", "b6"]),
+    ("a2", ["b4", "b6"]),
+    ("a4", ["b1", "b3", "b5", "b7", "b8"]),
+    ("a5", ["b3", "b5", "b7", "b8"]),
+    ("a6", ["b5", "b7", "b8"]),
+    ("a7", ["b7", "b8"]),
+]
+
+
+def branch_index_checks() -> None:
+    matcher = RecordingMatcher(build_side(BANK_A), build_side(BANK_B))
+    state, mismatch = matcher.run()
+    label = "synthetic: eight-buffer bank is decided by the backtracking search"
+    detail = mismatch.summary if mismatch else ""
+    if not expect(label, state is not None and mismatch is None, detail):
+        return
+    picks = [pick for pick, _, _ in matcher.decisions]
+    expect(
+        "synthetic: each branch decision keeps the chosen A instance and its ordered B candidates",
+        picks == BANK_DECISIONS,
+        f"expected {BANK_DECISIONS}, got {picks}",
+    )
+    spent = [(calls, unmatched) for _, calls, unmatched in matcher.decisions]
+    expect(
+        "synthetic: each B signature is computed once per branch decision",
+        bool(spent) and all(calls == unmatched for calls, unmatched in spent),
+        f"B signatures computed, unmatched B instances, per decision: {spent}",
+    )
+
+
 def seeded_checks() -> None:
     """Drive `Matcher.process_net` over a hand-seeded correspondence.
 
@@ -584,6 +667,7 @@ def main() -> int:
     print("tools/test-compare — self-test and mutation suite for tools/compare\n")
     with tempfile.TemporaryDirectory(prefix="compare-selftest-") as tmp:
         synthetic_checks(tmp)
+        branch_index_checks()
         print()
         seeded_checks()
         print()
