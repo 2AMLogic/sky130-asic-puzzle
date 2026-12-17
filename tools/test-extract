@@ -17,9 +17,10 @@ side of the layout boundary of issue #238 (issue #242).
 With `--warmup-verilog FILE` or `--puzzle-verilog FILE` the same checks
 run, and that smoke test's Verilog -- otherwise written to a scratch
 directory and discarded with it -- is published to FILE after the entire
-self-test passes. Each requested artifact is staged on its destination's
-filesystem so it can atomically replace the exact output file. A failed
-check leaves every existing output file untouched.
+self-test passes. The two flags are mutually exclusive. The requested
+artifact is staged on its destination's filesystem so it can atomically
+replace the exact output file. A failed check leaves the existing output
+file untouched.
 `scripts/warmup-regression.sh` uses `--warmup-verilog` to publish
 `build/warmup-extracted.v` from the one extraction its histogram, port and
 comparison checks read, and `scripts/puzzle-regression.sh` uses
@@ -506,13 +507,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="all",
         help="real-file smoke test to run: warm-up only, puzzle only, or both (default)",
     )
-    parser.add_argument(
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument(
         "--warmup-verilog",
         metavar="FILE",
         help="publish the warm-up smoke test's Verilog to FILE after all checks pass "
         "(a missing klayout, 04_final.gds or 01_netlist.v is then a failure, not a skip)",
     )
-    parser.add_argument(
+    output.add_argument(
         "--puzzle-verilog",
         metavar="FILE",
         help="publish the puzzle smoke test's Verilog to FILE after all checks pass "
@@ -576,7 +578,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     with ExitStack() as scratch:
-        artifacts = []
+        artifact = None
         for layout, smoke, destination, heading in layouts:
             if args.layout not in ("all", layout):
                 continue
@@ -597,18 +599,17 @@ def main(argv: list[str] | None = None) -> int:
             staged = os.path.join(tmp, f"{layout}.v")
             smoke(staged, required=args.layout == layout or destination is not None)
             if destination is not None:
-                artifacts.append((staged, destination))
+                artifact = (staged, destination)
 
         print("\n7. CLI GDS-open failure paths (no such file / could not read)")
         test_cli_open_failures()
 
-        if not any(status == FAIL for _, status, _ in results):
-            for staged, destination in artifacts:
-                try:
-                    os.replace(staged, destination)
-                except OSError as exc:
-                    record("publish Verilog", FAIL, str(exc))
-                    break
+        if artifact is not None and not any(status == FAIL for _, status, _ in results):
+            staged, destination = artifact
+            try:
+                os.replace(staged, destination)
+            except OSError as exc:
+                record("publish Verilog", FAIL, str(exc))
 
     print("=" * 60)
     return summarize(results)

@@ -42,29 +42,56 @@ class ExtractArtifactsTest(unittest.TestCase):
             status = self.main(list(map(str, args)))
         return status, output.getvalue()
 
-    def test_late_failure_preserves_both_files(self):
-        warmup, puzzle = self.scratch / "warmup.v", self.scratch / "puzzle.v"
-        warmup.write_bytes(b"old warmup\x00")
-        puzzle.write_bytes(b"old puzzle\xff")
+    def check_late_failure_preserves_file(self, layout):
+        dest = self.scratch / f"{layout}.v"
+        original = b"previous output\x00\xff"
+        dest.write_bytes(original)
         check = self.main.__globals__["check"]
 
         def fail_cli_check():
             check("late CLI check", False)
 
         with patch.dict(self.main.__globals__, test_cli_open_failures=fail_cli_check):
-            status, log = self.invoke("--warmup-verilog", warmup, "--puzzle-verilog", puzzle)
+            status, log = self.invoke(f"--{layout}-verilog", dest)
         self.assertEqual(status, 1, log)
         self.assertIn("FAIL   late CLI check", log)
         self.assertIn("1 failed, 0 skipped", log)
-        self.assertEqual(warmup.read_bytes(), b"old warmup\x00")
-        self.assertEqual(puzzle.read_bytes(), b"old puzzle\xff")
+        self.assertEqual(dest.read_bytes(), original)
 
-    def test_success_publishes_both_files(self):
-        warmup, puzzle = self.scratch / "warmup.v", self.scratch / "puzzle.v"
-        status, log = self.invoke("--warmup-verilog", warmup, "--puzzle-verilog", puzzle)
+    def test_late_failure_preserves_warmup_file(self):
+        self.check_late_failure_preserves_file("warmup")
+
+    def test_late_failure_preserves_puzzle_file(self):
+        self.check_late_failure_preserves_file("puzzle")
+
+    def check_success_publishes_file(self, layout):
+        dest = self.scratch / f"{layout}.v"
+        status, log = self.invoke(f"--{layout}-verilog", dest)
         self.assertEqual(status, 0, log)
-        self.assertEqual(warmup.read_bytes(), (EVIDENCE / "warmup-extracted.v").read_bytes())
-        self.assertEqual(puzzle.read_bytes(), (EVIDENCE / "puzzle-extracted.v").read_bytes())
+        self.assertEqual(dest.read_bytes(), (EVIDENCE / f"{layout}-extracted.v").read_bytes())
+
+    def test_success_publishes_warmup_file(self):
+        self.check_success_publishes_file("warmup")
+
+    def test_success_publishes_puzzle_file(self):
+        self.check_success_publishes_file("puzzle")
+
+    def test_combined_artifact_flags_preserve_existing_files(self):
+        warmup, puzzle = self.scratch / "warmup.v", self.scratch / "puzzle.v"
+        for puzzle_arg in (warmup, puzzle, "", self.scratch / ("a" * 256)):
+            with self.subTest(puzzle_arg=puzzle_arg):
+                warmup.write_bytes(b"old warmup\x00")
+                puzzle.write_bytes(b"old puzzle\xff")
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as exc:
+                    self.invoke("--warmup-verilog", warmup, "--puzzle-verilog", puzzle_arg)
+                self.assertEqual(exc.exception.code, 2)
+                self.assertIn(
+                    "--puzzle-verilog: not allowed with argument --warmup-verilog",
+                    stderr.getvalue(),
+                )
+                self.assertEqual(warmup.read_bytes(), b"old warmup\x00")
+                self.assertEqual(puzzle.read_bytes(), b"old puzzle\xff")
 
     def test_directory_is_rejected_at_the_requested_path(self):
         dest = self.scratch / "warmup.v"
