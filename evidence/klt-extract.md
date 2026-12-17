@@ -274,9 +274,10 @@ separates them when one is removed. [Upstream results and reproducer](https://gi
 
 **The reference extractor accounts for contacted internal pads, the golden is
 regenerated from it, and the CI pin moves with it.** This is the follow-up Run 5
-asked for. Canary `0118e514deed` plus this change, layout `ffd53e0ba24e`,
-KLayout 0.30.13 in the throwaway environments and 0.30.14 under the host
-build's own interpreter.
+asked for. Canary `0118e514deed` plus this change, and every command below
+repeated on `4977104b5f56` plus this change after the pre-push sync, with the
+same results; layout `ffd53e0ba24e`, KLayout 0.30.13 in the throwaway
+environments and 0.30.14 under the host build's own interpreter.
 
 ### The reference extractor
 
