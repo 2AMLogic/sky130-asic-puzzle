@@ -13,7 +13,7 @@ cd "$ROOT" || exit 1
 fail=0
 note() { printf '  %-8s %s\n' "$1" "$2"; }
 
-# Scratch file for compiler/parser stderr (issue #121): a fixed /tmp path let two
+# Scratch file for parser stderr (issue #121): a fixed /tmp path let two
 # concurrent lint runs print each other's error text under the wrong filename.
 ERR="$(mktemp)"
 trap 'rm -f "$ERR"' EXIT
@@ -31,30 +31,62 @@ echo "------------------------------------------------------------"
 # declaration as the interpreter does, and it goes through the full compiler
 # in 'exec' mode rather than ast.parse, which accepts a top-level `return`.
 # Use -B to suppress bytecode writes from imports while honoring PYTHONWARNINGS.
+# One interpreter for the whole selection (issue #237): the loop started one per
+# source and paid interpreter start-up 53 times on this tree. The candidates go
+# in on the command line in find's sorted order, and the first-line test for a
+# non-.py candidate is made there too. Each source is still judged alone: a
+# compile() warning keeps no registry between calls, so only the warnings
+# module's process-wide "once" list (PYTHONWARNINGS=once) is cleared per source.
+# Warning text still goes to sys.stderr, captured in memory instead of in the
+# scratch file: dropped when the source compiles, as that file was discarded
+# unread, and printed under the source's name when it fails.
 py_files=()
 while IFS= read -r f; do py_files+=("$f"); done < <(
   find tools -type f \( -name '*.py' -o -perm -u+x \) 2>/dev/null | sort
 )
-for f in "${py_files[@]:-}"; do
-  [ -z "${f:-}" ] && continue
-  head -n1 "$f" | grep -q 'python3' || [[ "$f" == *.py ]] || continue
-  if python3 -B - "$f" 2>"$ERR" <<'PY'
-import sys, traceback
+python3 -B - "${py_files[@]:-}" <<'PY' || fail=1
+import io, os, sys, traceback, warnings
 
-path = sys.argv[1]
-try:
-    with open(path, "rb") as fh:
-        compile(fh.read(), path, "exec")
-except Exception as err:
-    sys.stderr.write("".join(traceback.format_exception_only(err)))
-    sys.exit(1)
+
+def note(status, text):
+    # Bash printf wrote the original filename bytes regardless of PYTHONIOENCODING.
+    sys.stdout.buffer.write(os.fsencode(f"  {status:<8} {text}\n"))
+
+
+failed = False
+for path in sys.argv[1:]:
+    if not path:
+        continue
+    if not path.endswith(".py"):
+        try:
+            with open(path, "rb") as fh:
+                if b"python3" not in fh.readline():
+                    continue
+        except OSError as err:
+            message = f"lint: cannot read first line of {path}: {err.strerror}\n"
+            sys.stderr.buffer.write(os.fsencode(message))
+            continue
+
+    warnings._onceregistry.clear()
+    saved_stderr = sys.stderr
+    sys.stderr = captured = io.StringIO()
+    try:
+        with open(path, "rb") as fh:
+            compile(fh.read(), path, "exec")
+    except Exception as err:
+        note("FAIL", path + " does not compile:")
+        text = captured.getvalue() + "".join(traceback.format_exception_only(err))
+        # sed prefixed the bytes of each diagnostic line after stderr encoded it.
+        diagnostics = text.encode(saved_stderr.encoding, saved_stderr.errors)
+        for line in io.BytesIO(diagnostics):
+            sys.stdout.buffer.write(b"           " + line)
+        failed = True
+    else:
+        note("ok", path + " compiles")
+    finally:
+        sys.stderr = saved_stderr
+sys.exit(1 if failed else 0)
 PY
-  then
-    note "ok" "$f compiles"
-  else
-    note "FAIL" "$f does not compile:"; sed 's/^/           /' "$ERR"; fail=1
-  fi
-done
 
 # 2. Shell scripts parse. Recursive over scripts/ (unlike enumeration 3 below):
 # scripts/lib/ carries sourced helpers (e.g. klt-lvs-preamble.sh, #131) that are
