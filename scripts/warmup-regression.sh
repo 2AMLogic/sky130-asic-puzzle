@@ -27,6 +27,9 @@
 #      their full-layout (puzzle.gds) assertions run in
 #      scripts/puzzle-regression.sh, so a damaged puzzle.gds cannot redden
 #      the warm-up. With no argument (npm test) each self-test does both.
+#      This is CI's only run of the synthetic and CLI failure checks, which
+#      depend on no real layout: the puzzle regression passes --smoke-only
+#      (issue #243) instead of repeating them.
 #   3. The end-to-end gate — extract 04_final.gds with tools/extract and feed
 #      its output straight into tools/compare against 01_netlist.v. A missing
 #      or broken extractor is a hard failure.

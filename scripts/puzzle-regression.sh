@@ -17,11 +17,13 @@
 # ends this script before step 2 runs.
 #
 # Steps 3 and 4 run tools/test-inventory and tools/test-pins with --layout
-# puzzle (issue #238): the full layout's instance counts and the 69-cell
-# zero-unresolved-pins check (issue #10's coverage). Their warm-up, synthetic
-# and CLI failure checks run in scripts/warmup-regression.sh instead, so a
-# damaged puzzle.gds fails here and leaves the warm-up regression green
-# (CLAUDE.md §4).
+# puzzle --smoke-only (issues #238, #243): only the full layout's instance
+# counts and the 69-cell zero-unresolved-pins check (issue #10's coverage).
+# Their warm-up checks, and the synthetic and CLI failure checks that depend
+# on no real layout, run in scripts/warmup-regression.sh instead — once per
+# CI job, not once per regression — so a damaged puzzle.gds fails here and
+# leaves the warm-up regression green (CLAUDE.md §4). A missing or damaged
+# puzzle.gds still fails these steps: the layout --layout names is required.
 #
 # Also asserts the floating-net invariant (exactly one non-port net with loads
 # and no driver, in each netlist) and runs one mutation check (a dropped
@@ -89,10 +91,10 @@ echo; echo "2. compare step 1's build/puzzle-extract.v against evidence/puzzle-e
 "$ROOT/tools/floating-nets" "$BUILD/puzzle-extract.v"
 
 echo; echo "3. Inventory self-test, full layout only (GDS cell classification)"; hr
-"$ROOT/tools/test-inventory" --layout puzzle
+"$ROOT/tools/test-inventory" --layout puzzle --smoke-only
 
 echo; echo "4. Pins self-test, full layout only (label-to-shape association)"; hr
-"$ROOT/tools/test-pins" --layout puzzle
+"$ROOT/tools/test-pins" --layout puzzle --smoke-only
 
 KLT_RESULT="SKIPPED (klt not on PATH)"
 if command -v klt >/dev/null 2>&1; then
