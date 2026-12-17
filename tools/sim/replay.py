@@ -17,6 +17,7 @@ exercised end-to-end.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,6 +34,30 @@ class Divergence:
     signal: str
     expected: str
     actual: str
+
+
+@dataclass(frozen=True)
+class _SignalHistory:
+    """One signal's time-ordered changes, split for a binary search.
+
+    `times` is non-decreasing, and equal times keep document order, so the
+    entry a right-biased search lands on is the last event at a repeated
+    timestamp — the value `VcdDocument.value_at` walks forward to.
+    """
+
+    times: list[int]
+    values: list[str]
+
+    @classmethod
+    def of(cls, doc: VcdDocument, name: str) -> _SignalHistory:
+        """Read `name`'s history from `doc` once."""
+        history = doc.signal_history(name)
+        return cls(times=[t for t, _v in history], values=[v for _t, v in history])
+
+    def value_at(self, t: int) -> str | None:
+        """Held value at `t`: the last change at or before it, or None."""
+        i = bisect_right(self.times, t) - 1
+        return None if i < 0 else self.values[i]
 
 
 @dataclass(frozen=True)
@@ -59,25 +84,34 @@ def diff_output_traces(
     signal, using held-value ("last change at or before t") semantics —
     the same semantics a waveform viewer uses — rather than requiring
     identical change timestamps.
+
+    Each output's history is read from its document once per call; the
+    change times and the held values both come from that one copy.
     """
     end = recorded.end_time()
+    outputs = [
+        (name, _SignalHistory.of(recorded, name), _SignalHistory.of(simulated, name))
+        for name in output_names
+    ]
+
     change_times: set[int] = {0}
-    for name in output_names:
-        for t, _v in recorded.signal_history(name):
-            if t <= end:
-                change_times.add(t)
-        for t, _v in simulated.signal_history(name):
-            if t <= end:
-                change_times.add(t)
+    for _name, expected, actual in outputs:
+        change_times.update(t for t in expected.times if t <= end)
+        change_times.update(t for t in actual.times if t <= end)
 
     for t in sorted(change_times):
-        for name in output_names:
-            expected = recorded.value_at(name, t)
-            actual = simulated.value_at(name, t)
-            if expected is None:
+        for name, expected, actual in outputs:
+            expected_value = expected.value_at(t)
+            actual_value = actual.value_at(t)
+            if expected_value is None:
                 continue
-            if actual is None or actual != expected:
-                return Divergence(time=t, signal=name, expected=expected or "?", actual=actual or "<no value>")
+            if actual_value is None or actual_value != expected_value:
+                return Divergence(
+                    time=t,
+                    signal=name,
+                    expected=expected_value or "?",
+                    actual=actual_value or "<no value>",
+                )
     return None
 
 
