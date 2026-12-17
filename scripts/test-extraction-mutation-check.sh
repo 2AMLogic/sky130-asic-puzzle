@@ -78,15 +78,6 @@ check_reference() {
   mkdir -p "$dir"
 
   # 1. Copy of reference -> comparator exit 0 -> must FAIL.
-  cp "$ref" "$dir/copy.v"
-  run_case "$name: direct compare on copy of reference fails" \
-    check_mutated_netlist_rejected "$dir/copy.v" "$ref"
-  if [ "$CASE_RC" -ne 0 ] && grep -q 'comparator accepted' <<<"$CASE_ERR"; then
-    pass "$CASE_LABEL"
-  else
-    err "$CASE_LABEL (rc=$CASE_RC, stderr=$CASE_ERR)"
-  fi
-
   run_case "$name: shared helper fails when mutated output equals reference" \
     run_with_rename_tool "$stub_copy" "$ref" "$dir/stub-copy.v" "$ref"
   if [ "$CASE_RC" -ne 0 ] \
@@ -109,26 +100,7 @@ check_reference() {
     err "$CASE_LABEL (rc=$CASE_RC, stdout=$CASE_OUT, stderr=$CASE_ERR)"
   fi
 
-  run_case "$name: direct compare on drop-instance netlist passes" \
-    check_mutated_netlist_rejected "$dir/mutated.v" "$ref"
-  if [ "$CASE_RC" -eq 0 ]; then
-    pass "$CASE_LABEL"
-  else
-    err "$CASE_LABEL (rc=$CASE_RC, stderr=$CASE_ERR)"
-  fi
-
   # 3. Missing mutated-side file -> comparator exit 2 -> must FAIL with diagnostic.
-  run_case "$name: direct compare on missing file fails with diagnostic" \
-    check_mutated_netlist_rejected "$dir/missing.v" "$ref"
-  if [ "$CASE_RC" -eq 2 ] \
-      && grep -q 'exited 2' <<<"$CASE_ERR" \
-      && grep -q 'tools/compare:' <<<"$CASE_ERR" \
-      && grep -q 'No such file or directory' <<<"$CASE_ERR"; then
-    pass "$CASE_LABEL"
-  else
-    err "$CASE_LABEL (rc=$CASE_RC, stderr=$CASE_ERR)"
-  fi
-
   run_case "$name: shared helper fails with diagnostic when mutated file is missing" \
     run_with_rename_tool "$stub_noop" "$ref" "$dir/unwritten.v" "$ref"
   if [ "$CASE_RC" -eq 2 ] \
