@@ -208,7 +208,8 @@ class _Parser:
         self.toks = tokens
         self.i = 0
         self.source = source
-        # union-find over net names, used to fold `assign` aliases away
+        # union-find over net names, used to fold `assign` aliases away; holds
+        # only the links between aliases, a name with no entry is its own root
         self.parent: dict[str, str] = {}
 
     # -- token helpers ----------------------------------------------------
@@ -245,9 +246,10 @@ class _Parser:
 
     # -- union-find -------------------------------------------------------
     def find(self, name: str) -> str:
-        self.parent.setdefault(name, name)
+        if name not in self.parent:
+            return name
         root = name
-        while self.parent[root] != root:
+        while root in self.parent:
             root = self.parent[root]
         while self.parent[name] != root:
             self.parent[name], name = root, self.parent[name]
@@ -339,8 +341,6 @@ class _Parser:
             raise ParseError(f"{self.source}:{tok.line}: unexpected token {tok.text!r}")
 
         port_set = set(declared_ports) | set(directions)
-        for name in nets:
-            self.find(name)
         for lhs, rhs, _line in assigns:
             self.union(lhs, rhs, port_set)
 
