@@ -30,7 +30,7 @@ smoke test's extraction instead of running `tools/extract` on
 test its layout names, so pairing one with the other layout is a usage
 error.
 
-Eight families of check:
+Nine families of check:
 
 * **Synthetic, well-formed** -- two tiny in-memory standard-cell instances
   (one plain, one placed with a 180-degree rotation -- the "highest-risk
@@ -63,13 +63,24 @@ Eight families of check:
   (issue #275): once per top-level placement, because the walk that gathers
   the geometry is the one that buckets the placements. The `other`
   placement must still reach the extraction statistics.
+* **Synthetic, contacted internal pads** -- a one-pin cell whose pin reaches
+  a second, unlabelled `li1` pad only through cell-internal poly, with a
+  route landed on that pad: driver, pin and load share one net (the disputed
+  `a31oi_2.A1` site of `evidence/klt-extract.md` Run 5, in miniature). Three
+  controls must not join: the pad's licon removed, the route's mcon onto the
+  pad removed, and the pad tied to a supply rail through poly (the `conb_1`
+  tie, where poly links two pins the cell declares apart). A pad that poly
+  leads to from two pins must raise `ExtractionError` naming both.
 * **Real-file smoke test** -- `tools/extract` against
   `puzzle/warmup/04_final.gds`, checked against `puzzle/warmup/01_netlist.v`
   via `tools/compare` (must report EQUIVALENT, matched fill-by-count), plus
   `puzzle/puzzle.gds` (no ground truth to compare against -- checked for
   the counts `spec/puzzle.md`/`tools/README.md` already established:
-  738 logic+sequential instances, 92 flip-flops split 84/4/4, and the
-  13 named top-level ports). SKIPPED, loudly, when `puzzle/` is absent --
+  738 logic+sequential instances, 92 flip-flops split 84/4/4, the 13 named
+  top-level ports and, since the Run 5 pad join, 738 signal nets). On the
+  puzzle layout the four Run 5 endpoints must share one net, and removing
+  the unlabelled pad's licon or its mcon in memory must restore the former
+  two pairs. SKIPPED, loudly, when `puzzle/` is absent --
   unless `--layout` named that layout, which is then required: the caller
   asked for exactly its assertions. The warm-up smoke test prints the
   comparator's report in full; `scripts/warmup-regression.sh` step 4 is
@@ -315,6 +326,106 @@ def _layout_for_gather_regions():
     return layout, top
 
 
+PAD_CELL_NAME = "sky130_fd_sc_hd__synthpad_1"
+
+
+def _synthpad_cell(layout, *, pad_licon: bool = True, tied: bool = False, shared: bool = False) -> None:
+    """A one-pin cell whose `A` reaches a second, unlabelled `li1` pad only
+    through cell-internal poly: each pad carries a `licon` (66/44) onto one
+    poly strap (66/20). This is the disputed `a31oi_2.A1` site of
+    `evidence/klt-extract.md` Run 5 in miniature.
+
+    `pad_licon=False` omits the unlabelled pad's licon. `tied=True` also lands
+    an `mcon` from that pad on a `VPWR` met1 rail inside the cell, which is how
+    `conb_1` ties `HI`/`LO` to a rail through poly: a conductor another pin
+    anchors, not a landing site of `A`. `shared=True` adds a second signal pin
+    `B` with its own licon onto the same strap, so poly leads from the
+    unlabelled pad to two pins.
+    """
+    cell = layout.create_cell(PAD_CELL_NAME)
+    _box(cell, layout, 66, 20, 300, 400, 2900, 600)  # poly strap
+    _box(cell, layout, 67, 20, 200, 300, 700, 700)  # labelled li1 pad
+    _box(cell, layout, 67, 16, 200, 300, 700, 700)  # its .pin marker
+    _label(cell, layout, 67, 5, "A", 450, 500)
+    _box(cell, layout, 66, 44, 400, 450, 600, 550)  # licon: labelled pad -> poly
+    _box(cell, layout, 67, 20, 2500, 300, 3000, 700 if not tied else 1000)  # unlabelled li1 pad
+    if pad_licon:
+        _box(cell, layout, 66, 44, 2700, 450, 2900, 550)  # licon: unlabelled pad -> poly
+    if tied:
+        _box(cell, layout, 68, 20, 0, 800, 3100, 1000)  # VPWR rail
+        _box(cell, layout, 68, 16, 1300, 800, 1800, 1000)  # its .pin marker
+        _label(cell, layout, 68, 5, "VPWR", 1500, 900)
+        _box(cell, layout, 67, 44, 2700, 850, 2900, 950)  # mcon: rail -> unlabelled pad
+    if shared:
+        _box(cell, layout, 67, 20, 1000, 300, 1500, 700)  # B's labelled li1 pad
+        _box(cell, layout, 67, 16, 1000, 300, 1500, 700)  # its .pin marker
+        _label(cell, layout, 67, 5, "B", 1250, 500)
+        _box(cell, layout, 66, 44, 1100, 450, 1300, 550)  # licon: B's pad -> poly
+
+
+def _pad_route_layout(
+    *, pad_licon: bool = True, pad_mcon: bool = True, tied: bool = False, shared: bool = False
+):
+    """`u0.Y` lands on the pad cell's unlabelled pad over met1; its labelled
+    pad reaches `u1.A` the same way. Each route is an `li1` stub under the
+    driving or loading pin, an `mcon`, and the met1 run. `pad_mcon=False`
+    omits the mcon that lands the driver's route on the unlabelled pad. The
+    other flags select the pad cell variants of `_synthpad_cell`.
+
+    Returns `(layout, top)`, as the other synthetic builders do.
+    """
+    layout = db.Layout()
+    layout.dbu = 0.001
+    _synthbuf_cell(layout)
+    _synthpad_cell(layout, pad_licon=pad_licon, tied=tied, shared=shared)
+    top = layout.create_cell("test_top")
+    buf = layout.cell_by_name(CELL_NAME)
+    pad = layout.cell_by_name(PAD_CELL_NAME)
+    top.insert(db.CellInstArray(buf, db.Trans(db.Trans.R0, 0, 0)))  # driver u0
+    top.insert(db.CellInstArray(buf, db.Trans(db.Trans.R0, -5000, 0)))  # load u1
+    top.insert(db.CellInstArray(pad, db.Trans(db.Trans.R0, 0, 4000)))
+
+    _box(top, layout, 67, 20, 700, 100, 800, 200)  # li1 stub under u0.Y
+    _box(top, layout, 67, 44, 720, 120, 780, 180)  # mcon: stub -> met1
+    _box(top, layout, 68, 20, 700, 100, 3000, 4700)  # driver's met1 run
+    if pad_mcon:
+        _box(top, layout, 67, 44, 2750, 4450, 2850, 4550)  # mcon: run -> unlabelled pad
+
+    _box(top, layout, 67, 20, -4900, 100, -4800, 200)  # li1 stub under u1.A
+    _box(top, layout, 67, 44, -4880, 120, -4820, 180)  # mcon: stub -> met1
+    _box(top, layout, 68, 20, -4900, 100, -4800, 4500)  # load's met1 run, vertical
+    _box(top, layout, 68, 20, -4900, 4300, 600, 4700)  # ... and over the labelled pad
+    _box(top, layout, 67, 44, 300, 4600, 500, 4650)  # mcon: run -> labelled pad
+
+    # The two pins outside the path under test each need a conductor or
+    # extraction hard-errors, so both reach their own named port.
+    _via_stack(top, layout, db.Box(100, 100, 200, 200))
+    _label(top, layout, 70, 5, "IN", 150, 150)
+    _via_stack(top, layout, db.Box(-4300, 100, -4200, 200))
+    _label(top, layout, 70, 5, "OUT", -4250, 150)
+    return layout, top
+
+
+def _pad_route_nets(layout, top) -> tuple[str, str, str]:
+    """The nets of `u0.Y`, of the pad cell's `A`, and of `u1.A`, in that order."""
+    import gds_extract as ge
+    import verilog_netlist as vn
+
+    netlist = ge.extract(layout, source="<synthetic>", top_name=top.name).netlist
+    by_name = {i.name: i for i in netlist.instances}
+    driver = pad = load = None
+    for inst in top.each_inst():
+        b = inst.bbox()
+        conns = by_name[f"{vn.base_cell(inst.cell.name)}_{b.left}_{b.bottom}"].connections
+        if inst.cell.name == PAD_CELL_NAME:
+            pad = conns["A"]
+        elif b.left < 0:
+            load = conns["A"]  # u1, placed to the left, is the load
+        else:
+            driver = conns["Y"]  # u0, at the origin, is the driver
+    return driver, pad, load
+
+
 class _CountingLayout:
     """Stands in for the `db.Layout` argument of a function under test:
     delegates everything to the real layout except `layer`, which it counts,
@@ -547,9 +658,182 @@ def test_placements_classified_once() -> None:
     )
 
 
+def test_contacted_internal_pads() -> None:
+    """A pin's landing sites include the `li1` pads that cell-internal poly
+    contacts to it -- and only those (`evidence/klt-extract.md` Run 5).
+
+    The positive case is the disputed `a31oi_2.A1` site: a route lands on an
+    unlabelled pad that one poly strap ties to the labelled pad, and the
+    driver, the pin and the pin's load come out on one net. The three controls
+    are what must *not* join: the pad's licon removed (the strap no longer
+    reaches it), the mcon that lands the route on the pad removed (the route
+    no longer reaches it), and the pad tied to a supply rail, the `conb_1`
+    case where poly links two pins that the cell declares apart. A pad that
+    poly leads to from two pins is a short the cell does not declare: it must
+    be reported, never assigned to either.
+    """
+    layout, top = _pad_route_layout()
+    nets = _pad_route_nets(layout, top)
+    check(
+        "pads: a route on a pad that cell-internal poly contacts to A lands on A's net "
+        "(driver, A and A's load share one net)",
+        len(set(nets)) == 1,
+        f"driver={nets[0]} A={nets[1]} load={nets[2]}",
+    )
+    split = "driver split from A and A's load, which stay together"
+    for controls, label in (
+        ({"pad_licon": False}, "pads: without the unlabelled pad's licon the poly strap does not reach it"),
+        ({"pad_mcon": False}, "pads: without its mcon the driver's route does not reach the unlabelled pad"),
+        ({"tied": True}, "pads: a pad tied to a supply rail (the conb_1 case) is no landing site of A"),
+    ):
+        layout, top = _pad_route_layout(**controls)
+        nets = _pad_route_nets(layout, top)
+        check(
+            f"{label} ({split})",
+            nets[0] != nets[1] and nets[1] == nets[2],
+            f"driver={nets[0]} A={nets[1]} load={nets[2]}",
+        )
+    import gds_extract as ge
+
+    label = "pads: a pad that poly leads to from two pins is reported, never assigned to either"
+    layout, top = _pad_route_layout(shared=True)
+    try:
+        ge.extract(layout, source="<synthetic>", top_name=top.name)
+    except ge.ExtractionError as exc:
+        check(f"{label} (raises ExtractionError)", True)
+        check(f"{label} (message names the cell and both pins)", all(s in str(exc) for s in ("synthpad_1", "'A'", "'B'")), str(exc))
+    else:
+        check(label, False, "no exception raised")
+
+
 # ---------------------------------------------------------------------------
 # real-file smoke test
 # ---------------------------------------------------------------------------
+
+
+# `evidence/klt-extract.md` Run 5: the cell, the pin and an `li1` probe point
+# (um) of each endpoint at the disputed `a31oi_2.A1` site, and the two
+# contacts that carry the join -- the unlabelled pad's licon, and the mcon
+# that lands the `and2_2.X` -> `nor3_2.C` route on it.
+RUN5_ENDPOINTS = (
+    ("sky130_fd_sc_hd__and2_2", "X", 169.050, 86.190),
+    ("sky130_fd_sc_hd__nor3_2", "C", 175.465, 96.730),
+    ("sky130_fd_sc_hd__a31oi_2", "A1", 175.005, 90.950),
+    ("sky130_fd_sc_hd__a311o_2", "A1", 179.165, 91.290),
+)
+RUN5_PAD_CONTACTS = ((66, "licon", 174.570, 91.320), (67, "mcon", 174.570, 91.290))
+
+
+def _run5_instances(layout, top) -> list:
+    """The one placed instance of each `RUN5_ENDPOINTS` cell whose bounding box
+    holds that endpoint's probe point, in `RUN5_ENDPOINTS` order."""
+    found = []
+    for cell, _pin, x, y in RUN5_ENDPOINTS:
+        pt = db.Point(round(x / layout.dbu), round(y / layout.dbu))
+        hits = [i for i in top.each_inst() if i.cell.name.startswith(cell) and i.bbox().contains(pt)]
+        if len(hits) != 1:
+            raise AssertionError(f"{len(hits)} instances of {cell} hold probe point ({x}, {y})")
+        found.append(hits[0])
+    return found
+
+
+def _run5_nets(instances, connections_by_name: dict) -> list[str]:
+    """Each endpoint's net, located geometrically so that generated net names,
+    and the suffix `_open_cut`'s mutant cell adds to an instance name, never
+    matter. `connections_by_name` maps an instance name to its pin -> net."""
+    import verilog_netlist as vn
+
+    nets = []
+    for (_cell, pin, _x, _y), inst in zip(RUN5_ENDPOINTS, instances):
+        b = inst.bbox()
+        nets.append(connections_by_name[f"{vn.base_cell(inst.cell.name)}_{b.left}_{b.bottom}"][pin])
+    return nets
+
+
+def _open_cut(layout, top, cut_layer: int, x: float, y: float) -> None:
+    """Remove, in memory, the one via cut on `cut_layer/44` whose area holds
+    the top-level point `(x, y)` um -- Run 5's missing-contact controls.
+
+    The cut may be drawn by a shared cell definition (a `VIA_*` cell places
+    the mcon thousands of times over), so an instance's cut is removed by
+    re-pointing that one instance at a private copy of the definition first:
+    every other placement keeps its cut.
+    """
+    li = layout.layer(cut_layer, 44)
+
+    def _holds(shape, pt) -> bool:
+        poly = shape.polygon
+        return poly is not None and poly.to_dtype(layout.dbu).inside(
+            db.DPoint(pt.x * layout.dbu, pt.y * layout.dbu)
+        )
+
+    pt = db.Point(round(x / layout.dbu), round(y / layout.dbu))
+    for shape in top.shapes(li).each():
+        if _holds(shape, pt):
+            shape.delete()
+            return
+    for inst in top.each_inst():
+        local = inst.trans.inverted() * pt
+        if not any(_holds(shape, local) for shape in inst.cell.shapes(li).each()):
+            continue
+        mutant = layout.create_cell(inst.cell.name + "__open")
+        for layer in layout.layer_indexes():
+            mutant.shapes(layer).insert(inst.cell.shapes(layer))
+        for child in inst.cell.each_inst():
+            mutant.insert(child)
+        trans = inst.trans
+        inst.delete()
+        top.insert(db.CellInstArray(mutant.cell_index(), trans))
+        hits = [shape for shape in mutant.shapes(li).each() if _holds(shape, local)]
+        if len(hits) != 1:
+            raise AssertionError(f"{len(hits)} cuts on {cut_layer}/44 at ({x}, {y})")
+        hits[0].delete()
+        return
+    raise AssertionError(f"no cut on {cut_layer}/44 at ({x}, {y})")
+
+
+def test_pad_join_on_layout(doc: dict) -> None:
+    """The `a31oi_2.A1` pad join of `evidence/klt-extract.md` Run 5, on
+    `puzzle/puzzle.gds` itself.
+
+    The four endpoints are located by their probe points, so generated net
+    names never matter. The positive case reads `doc`, the JSON the CLI wrote:
+    the same netlist `scripts/puzzle-regression.sh` compares. Each
+    missing-contact control removes one cut in memory and extracts again, in
+    this process, so it needs the layout rather than a replayed CLI output.
+    """
+    import gds_extract as ge
+
+    def _load() -> tuple:
+        layout = db.Layout()
+        layout.read(PUZZLE_GDS)
+        return layout, layout.top_cell()
+
+    layout, top = _load()
+    by_name = {i["name"]: i["connections"] for i in doc["instances"]}
+    nets = _run5_nets(_run5_instances(layout, top), by_name)
+    check(
+        "puzzle: the four Run 5 endpoints (and2_2.X, nor3_2.C, a31oi_2.A1, a311o_2.A1) share one net",
+        len(set(nets)) == 1,
+        str(nets),
+    )
+    for cut_layer, what, x, y in RUN5_PAD_CONTACTS:
+        label = (
+            f"puzzle: without the unlabelled pad's {what}, and2_2.X + nor3_2.C and "
+            "a31oi_2.A1 + a311o_2.A1 are two nets again"
+        )
+        try:
+            layout, top = _load()
+            _open_cut(layout, top, cut_layer, x, y)
+            # The orphaned original definition is a second top cell now, so
+            # name the cell to extract explicitly.
+            extracted = ge.extract(layout, source=PUZZLE_GDS, top_name=top.name).netlist
+        except (ge.ExtractionError, AssertionError) as exc:
+            record(label, FAIL, str(exc))
+            continue
+        by_name = {i.name: i.connections for i in extracted.instances}
+        nets = _run5_nets(_run5_instances(layout, top), by_name)
+        check(label, nets[0] == nets[1] and nets[2] == nets[3] and nets[0] != nets[2], str(nets))
 
 
 def _run(cmd: list[str]) -> tuple[int, str, str]:
@@ -664,6 +948,11 @@ def _smoke_puzzle(out_v: str, *, required: bool) -> None:
                 )
                 return
     check("puzzle: no supply pins (VPWR/VGND/VPB/VNB) emitted in any instance's connections", True)
+    # The a31oi_2.A1 pad join (evidence/klt-extract.md Run 5) merges the
+    # reference's one undriven two-load net into the net driving it: one net
+    # fewer than the 739 Runs 1-4 recorded.
+    check("puzzle: 738 signal nets", len(doc["nets"]) == 738, str(len(doc["nets"])))
+    test_pad_join_on_layout(doc)
 
 
 # ---------------------------------------------------------------------------
@@ -755,14 +1044,17 @@ def main(argv: list[str] | None = None) -> int:
     print("\n6. Synthetic, placements classified once per extraction")
     test_placements_classified_once()
 
+    print("\n7. Synthetic, contacted internal pads (poly-joined pad, missing-contact and tie controls)")
+    test_contacted_internal_pads()
+
     layouts = (
         (
             "warmup", _smoke_warmup, args.warmup_verilog,
-            "7. Real-file smoke test (warm-up: exact histogram + tools/compare EQUIVALENT)",
+            "8. Real-file smoke test (warm-up: exact histogram + tools/compare EQUIVALENT)",
         ),
         (
             "puzzle", _smoke_puzzle, args.puzzle_verilog,
-            "8. Real-file smoke test (puzzle: counts + ports, no ground truth to compare)",
+            "9. Real-file smoke test (puzzle: counts, ports and the Run 5 pad join; no ground truth)",
         ),
     )
     with ExitStack() as scratch:
@@ -789,7 +1081,7 @@ def main(argv: list[str] | None = None) -> int:
             if destination is not None:
                 artifact = (staged, destination)
 
-        print("\n9. CLI GDS-open failure paths (no such file / could not read)")
+        print("\n10. CLI GDS-open failure paths (no such file / could not read)")
         test_cli_open_failures()
 
         if artifact is not None and not any(status == FAIL for _, status, _ in results):

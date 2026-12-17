@@ -25,6 +25,10 @@ class ExtractArtifactsTest(unittest.TestCase):
             "PUZZLE_GDS": str(EVIDENCE / "puzzle-netlist.json"),
             "WARMUP_NETLIST": str(EVIDENCE / "warmup-extracted.v"),
             "_run": self.replay,
+            # The Run 5 pad-join checks read puzzle.gds and extract again in
+            # process, past the boundary replayed here, so they need the layout
+            # this stand-in is not.
+            "test_pad_join_on_layout": lambda doc: None,
         }))
 
     def replay(self, cmd):

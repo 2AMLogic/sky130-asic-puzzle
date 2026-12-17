@@ -75,12 +75,19 @@ jobs:
         #     third-party layout is noticed when the pin is bumped, not
         #     silently. The regression step passes --require-klt so a missing
         #     klt fails the job rather than skipping.
+        #
+        # 0.10.0 is the first release that joins routed pads of one abstracted
+        # pin through the cell (klayout-tools#6742), which the reference
+        # extractor accounts for since evidence/klt-extract.md Run 5: on
+        # puzzle.gds the two extractors agree on 738 signal nets only from
+        # that release on, so the pin and evidence/puzzle-extracted.v move
+        # together (Run 6). 0.9.2 still extracts the old two-pair graph.
         run: |
           # The klayout wheel is pinned too (klayout==0.30.13, the version the
           # current evidence was produced against): a klayout.db behaviour
           # change must surface at a deliberate bump, not at its upstream
           # release — same convention as the klayout-tools pin below it.
-          pip install "klayout==0.30.13" "klayout-tools==0.9.2"
+          pip install "klayout==0.30.13" "klayout-tools==0.10.0"
           klt --version
 
       - name: Install ruff
@@ -205,7 +212,7 @@ jobs:
         # issue #108. ciel (volare's successor) downloads per-library
         # tarballs, so -l sky130_fd_sc_hd narrows the install to the one
         # library these netlists use instead of a full sky130A. Both the
-        # tool and the commit are pinned (klayout-tools==0.9.2 pin
+        # tool and the commit are pinned (klayout-tools==0.10.0 pin
         # convention): the commit is pinned literally, once, in the
         # job-level OPEN_PDKS_COMMIT the cache key above reads as well
         # (issue #261), so a model-file change (the #98 class of breakage)
@@ -270,23 +277,26 @@ jobs:
         # issue #159: re-extracts the warm-up layout netlist and runs the cheap
         # `klt lvs --check` on the COMMITTED envelopes, so a layout-netlist or
         # reference-netlist hash that no longer matches the recorded one fails
-        # the job (--check exits 3 on drift). Never re-records the envelopes:
-        # on klayout-tools==0.9.2 a fresh recording would anchor the reference
-        # path on the nested puzzle/ clone (klayout-tools#5631, fixed after
-        # 0.9.2) and fail --check. The version/engine DRIFT lines it prints are
-        # informational (exit 0). Reuses the pinned sky130_fd_sc_hd install above.
+        # the job (--check exits 3 on drift). Never re-records the envelopes
+        # here. A klt release can change the netlist `klt extract` emits
+        # without changing a verdict — 0.10.0 did (evidence/warmup-klt-lvs.md,
+        # Run 4) — so a pin bump re-records them deliberately, with the pinned
+        # version and both verdicts still equal to the pins in
+        # evidence/warmup-klt-lvs-expected.json. Reuses the pinned
+        # sky130_fd_sc_hd install above.
         env:
           PDK_ROOT: ${{ github.workspace }}/build/pdk-root
         run: ./scripts/warmup-klt-lvs.sh --check-only
 
       - name: Puzzle extraction regression
         # issue #68: puzzle.gds -> tools/extract and klt extract -> compare
-        # against evidence/puzzle-extracted.v, the one-floating-net invariant,
+        # against evidence/puzzle-extracted.v, the zero-floating-net invariant,
         # and a mutation check. tools/test-extract --layout puzzle keeps its
-        # synthetic and CLI checks here and leaves the warm-up extraction to
-        # the warm-up regression (issue #242). Inventory and pins use --layout
-        # puzzle --smoke-only for the full layout's instance counts and
-        # zero-unresolved-pins check (issues #238, #243).
+        # synthetic and CLI checks here, asserts the contacted-pad join of
+        # evidence/klt-extract.md Run 5 on the real layout, and leaves the
+        # warm-up extraction to the warm-up regression (issue #242). Inventory
+        # and pins use --layout puzzle --smoke-only for the full layout's
+        # instance counts and zero-unresolved-pins check (issues #238, #243).
         run: ./scripts/puzzle-regression.sh --no-fetch --require-klt
 
       - name: Assert no upstream puzzle file is tracked

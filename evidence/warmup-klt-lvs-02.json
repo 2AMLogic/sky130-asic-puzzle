@@ -41,7 +41,8 @@
       "VPWR",
       "VSS"
     ],
-    "finfet_bulk": null
+    "finfet_bulk": null,
+    "normalize_stacks": false
   },
   "hints_applied": null,
   "constant_nets_applied": null,
@@ -80,6 +81,8 @@
     "expected_nets": null,
     "unchecked_expected_pins": [],
     "excluded_pins": [],
+    "well_pin_method": null,
+    "substrate_pin_method": null,
     "findings": [],
     "finding_count": 0
   },
@@ -92,7 +95,12 @@
     "findings": [],
     "finding_count": 0
   },
+  "top_level_pin_anchoring": {
+    "enabled": true,
+    "anchored_pin_count": 8
+  },
   "device_parameter_coverage": [],
+  "mismatches_omitted": false,
   "mismatch_count": 243,
   "error_count": 242,
   "category_counts": {
@@ -123,36 +131,60 @@
       "matched": 136
     }
   },
+  "pin_set_difference": {
+    "deck_synthesized_layout_pins": [],
+    "layout_only_pins": [],
+    "layout_only_pins_count": 0,
+    "layout_only_pins_truncated": false,
+    "reference_only_pins": [],
+    "reference_only_pins_count": 0,
+    "reference_only_pins_truncated": false
+  },
+  "ignored_layers": [],
+  "warnings": [],
   "device_classes": null,
   "environment": {
     "engine": "klayout",
-    "engine_version": "0.30.12",
+    "engine_version": "0.30.13",
     "netgen_binary": null,
-    "layout_sha256": "9e7223ccfa2a3b1c116a3a0eafcd45e73a5cf9a57e188cbf3a3d0341a46c1b2b",
+    "layout_sha256": "7ad9375a97be4d20e06d1a20809c0eeeac5bf3ce85226c72351dcb91d61bfb04",
+    "layout_netlist_closure": [
+      {
+        "path": "build/warmup-klt-lvs.spice",
+        "scope": "repo",
+        "sha256": "7ad9375a97be4d20e06d1a20809c0eeeac5bf3ce85226c72351dcb91d61bfb04"
+      }
+    ],
     "reference_sha256": "ffdbf25c8fc04f26ad24a1260a0d9304b809914e0272a78634c2d70f7e99f3f3",
     "extracted_netlist": null
   },
   "provenance": {
-    "klt_version": "0.9.3.dev2572+g75c6350d487d",
-    "klt_git_commit": "75c6350d487d0ea474c6eb446385ce310d7661f7",
-    "klt_reinstall_spec": "klayout-tools @ git+https://github.com/2AMLogic/klayout-tools@75c6350d487d0ea474c6eb446385ce310d7661f7",
-    "klayout_version": "0.30.12",
+    "klt_version": "0.10.0",
+    "klt_git_commit": "9152898a2cde84ba0ec2d95b1053ba3274053108",
+    "klt_reinstall_spec": "klayout-tools==0.10.0",
+    "klayout_version": "0.30.13",
     "pdk": {
       "name": "sky130A",
-      "source": "search root: ~/.ciel",
-      "version": "open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
+      "source": "PDK_ROOT environment variable",
+      "version": "open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7",
+      "ambiguous_sources": [
+        "search root: ~/.ciel"
+      ],
+      "install": null,
+      "store_layout": "manager_family"
     },
     "deck": null,
     "input": {
-      "content_hash": "sha256:9e7223ccfa2a3b1c116a3a0eafcd45e73a5cf9a57e188cbf3a3d0341a46c1b2b",
+      "content_hash": "sha256:7ad9375a97be4d20e06d1a20809c0eeeac5bf3ce85226c72351dcb91d61bfb04",
       "role": "netlist"
     },
     "klayout_version_mismatch": false,
     "pin_order_sources": [
       {
         "library": "sky130_fd_sc_hd",
-        "path": "/home/ubuntu/.ciel/sky130A/libs.ref/sky130_fd_sc_hd/spice/sky130_fd_sc_hd.spice",
-        "cells": 437
+        "path": "$PDK_ROOT/ciel/sky130/versions/f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7/sky130A/libs.ref/sky130_fd_sc_hd/spice/sky130_fd_sc_hd.spice",
+        "cells": 437,
+        "sha256": "6dec6626decd1ee15afacafab9925b1a336ab344b7b5e1bec9d7483f2a6badc3"
       }
     ]
   },

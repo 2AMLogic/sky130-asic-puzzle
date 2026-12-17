@@ -207,10 +207,26 @@ mechanisms a purely pin-and-via model misses:
    `li1` geometry touching the pin directly. `gds_extract._gather_regions`
    therefore includes **every** placed instance's own drawn shapes (standard
    cells and fill cells too, not only `VIA_*`) in the global conductor pool.
+3. **A pin can offer a landing site that neither a marker nor a label
+   announces.** `sky130_fd_sc_hd__a31oi_2` has a second `li1` pad on its `A1`
+   gate poly, reached from the labelled pad through a `licon` (66/44) onto one
+   `poly` (66/20) strap and back, and `puzzle.gds` lands a route on it
+   (`evidence/klt-extract.md`, Run 5). `gds_extract._add_contacted_pads`
+   extends each signal pin with the `li1` pads that cell-internal poly
+   contacts to it. It follows poly pad to pad but never enters an `li1`
+   island another pin anchors: an island a signal pin's marker sits on, or
+   one reached from a supply pin's marker through the cell's own via cuts.
+   That exclusion is what keeps the rule off `sky130_fd_sc_hd__conb_1`, which
+   ties `HI` to the `VPWR` rail and `LO` to `VGND` through a poly strap — one
+   conductor at the device level, two pins at the cell level. Poly and licon
+   in the global conductor pool instead extract `puzzle.gds` to 728 nets, the
+   `HI` and `LO` nets of all six `conb_1` instances absorbed into the rails
+   (Run 6).
 
-Both were found by running the extractor and chasing its first false
+The first two were found by running the extractor and chasing its first false
 "unconnected pin" down to real GDS geometry, not by inspection — see
-`evidence/extraction-notes.md` for the full trace of both.
+`evidence/extraction-notes.md` for the full trace of both. The third was
+found by the two extractors disagreeing on one net.
 
 ### Supply pins (VPWR/VGND/VPB/VNB)
 
@@ -281,6 +297,13 @@ damaged copy must be rejected); without `klt` the step prints `SKIPPED` and is
 not counted as a pass. CI installs only the `klayout` wheel, so it skips this
 step. Recorded runs, including the puzzle cross-check against
 `evidence/puzzle-extracted.v`, are in `evidence/klt-extract.md`.
+
+`scripts/puzzle-regression.sh` runs the same conversion against
+`evidence/puzzle-extracted.v`. On `puzzle.gds` the two extractors agree only
+from the first `klt` release that joins routed pads of one abstracted pin
+through the cell, 0.10.0, because the reference accounts for those pads too
+(`_add_contacted_pads`): CI's `klayout-tools` pin and the golden move
+together (`evidence/klt-extract.md`, Run 6).
 
 ## `tools/vcd` — minimal VCD reader/writer
 

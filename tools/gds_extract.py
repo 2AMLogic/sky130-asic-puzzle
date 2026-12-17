@@ -20,6 +20,8 @@ narrative version):
    top-level coordinates by the instance's placement (`db.Instance.trans` --
    sky130 rows place with plain rotation/mirror, never magnification;
    confirmed directly, see `tools/README.md` "Pin-transform correctness").
+   A pin's shapes are the `li1` islands its markers sit on plus any pad that
+   cell-internal poly contacts to them (`_add_contacted_pads`).
 3. **Conductors.** Top-level shapes on `li1`/`met1`-`met5` (67-72, datatype
    20), collected from both what the top cell draws directly and what every
    `VIA_*` instance's cell definition draws (also transformed) -- a `VIA_*`
@@ -31,8 +33,9 @@ narrative version):
 5. **Nets.** Union-find over same-layer touching/overlapping conductors (via
    `db.Region.merged()`) plus via-bridged islands across layers.
 6. **Naming.** Top-level GDS text labels (`gds_layers.TOP_PORT_LABEL_SOURCES`)
-   name nets; everything else gets a generated name. `VPWR`/`VGND`/`VPB`/`VNB`
-   pins are never resolved geometrically -- see `SUPPLY_PIN_NET` below.
+   name nets; everything else gets a generated name, assigned once every
+   union is made. `VPWR`/`VGND`/`VPB`/`VNB` pins are never resolved
+   geometrically -- see `SUPPLY_PIN_NET` below.
 
 Callers must have already made `klayout.db` importable (`klayout_env.py`)
 before importing this module.
@@ -172,6 +175,20 @@ def _tiny_box(pt, half: int = 1):
 # ---------------------------------------------------------------------------
 
 
+def _cell_drawn(layout, cell, layer_num: int, datatype: int) -> db.Region:
+    """A cell definition's own drawn (non-text) shapes on `(layer_num,
+    datatype)`, unmerged and in cell-local coordinates."""
+    raw = db.Region()
+    li = layout.layer(layer_num, datatype)
+    for shape in cell.each_shape(li):
+        if shape.is_text():
+            continue
+        poly = shape.polygon
+        if poly is not None:
+            raw.insert(poly)
+    return raw
+
+
 def _expand_pin_shapes(layout, cell, raw_pins: dict[str, list[tuple[int, object]]]):
     """Expand each non-power pin's narrow `.pin`-marker shape(s) to the full
     cell-local conductor island they sit on.
@@ -189,6 +206,9 @@ def _expand_pin_shapes(layout, cell, raw_pins: dict[str, list[tuple[int, object]
     on). Using only the marker would misreport a real, connected pin as
     unconnected.
 
+    The expansion then continues through cell-internal poly to the pads that
+    contacts tie to those islands (`_add_contacted_pads`).
+
     Supply pins (`SUPPLY_PIN_NET`) are passed through unchanged -- they are
     never resolved geometrically at all (see that constant's docstring).
     """
@@ -199,15 +219,7 @@ def _expand_pin_shapes(layout, cell, raw_pins: dict[str, list[tuple[int, object]
         cached = local_islands.get(layer)
         if cached is not None:
             return cached
-        raw = db.Region()
-        li = layout.layer(layer, 20)
-        for shape in cell.each_shape(li):
-            if shape.is_text():
-                continue
-            poly = shape.polygon
-            if poly is not None:
-                raw.insert(poly)
-        cached = _LayerIslands.build(layer, raw)
+        cached = _LayerIslands.build(layer, _cell_drawn(layout, cell, layer, 20))
         local_islands[layer] = cached
         return cached
 
@@ -227,7 +239,95 @@ def _expand_pin_shapes(layout, cell, raw_pins: dict[str, list[tuple[int, object]
                     seen.add(key)
                     out.append((target_layer, cand))
         expanded[pin_name] = out
+    _add_contacted_pads(layout, cell, expanded, _local_islands_for)
     return expanded
+
+
+def _add_contacted_pads(
+    layout,
+    cell,
+    expanded: dict[str, list[tuple[int, object]]],
+    islands_for,
+) -> None:
+    """Extend each signal pin in `expanded`, in place, with the `li1` pads that
+    cell-internal poly contacts to it.
+
+    A `.pin` marker announces where a router may land a via, but a cell can
+    offer one more landing site that neither a marker nor a label announces:
+    an `li1` rectangle reached from the labelled pad through a `licon` (66/44)
+    onto a `poly` (66/20) conductor and back through another `licon`. Confirmed
+    on `puzzle.gds` at `sky130_fd_sc_hd__a31oi_2` (`evidence/klt-extract.md`,
+    Run 5): the route from one cell's output to another cell's input lands on
+    that pad, so a pin model that stops at the labelled pad reports the pin's
+    two loads as a separate, undriven net.
+
+    The extension follows poly from the pin's own `li1` islands, pad to pad,
+    but never enters an `li1` island that any pin anchors: one a pin's marker
+    sits on, or one reached from a pin's marker through the cell's own via
+    cuts. `sky130_fd_sc_hd__conb_1` is why the second half matters. It ties
+    `HI` to the `VPWR` rail and `LO` to `VGND` through a poly strap: one
+    conductor at the device level and two pins at the cell level, so poly in
+    the global conductor pool would report the `HI` and `LO` nets of all six
+    `conb_1` instances of `puzzle.gds` as supply rails.
+
+    A pad that poly leads to from two different pins is a short the cell does
+    not declare: it is reported as an `ExtractionError`, never assigned.
+    """
+    li, poly = islands_for(67), islands_for(66)
+    through_poly: dict[int, set[int]] = {}
+    for cut in _cell_drawn(layout, cell, 66, 44).merged().each():
+        pads = set(li.query(cut))
+        for p in poly.query(cut):
+            through_poly.setdefault(p, set()).update(pads)
+    linked: dict[int, set[int]] = {}
+    for pads in through_poly.values():
+        for i in pads:
+            linked.setdefault(i, set()).update(pads)
+
+    via_linked: dict[tuple[int, int], set[tuple[int, int]]] = {}
+    for via_layer in VIA_LAYERS:
+        cuts = _cell_drawn(layout, cell, via_layer, 44).merged()
+        if cuts.is_empty():
+            continue
+        below, above = islands_for(via_layer), islands_for(via_layer + 1)
+        for cut in cuts.each():
+            lo, hi = below.query(cut), above.query(cut)
+            for i in lo:
+                via_linked.setdefault((via_layer, i), set()).update((via_layer + 1, j) for j in hi)
+            for j in hi:
+                via_linked.setdefault((via_layer + 1, j), set()).update((via_layer, i) for i in lo)
+
+    anchored: set[int] = set()
+    for shapes in expanded.values():
+        for target_layer, shape in shapes:
+            if target_layer not in CONDUCTOR_LAYERS:
+                continue
+            reached = {(target_layer, i) for i in islands_for(target_layer).query(shape)}
+            stack = list(reached)
+            while stack:
+                for neighbour in via_linked.get(stack.pop(), ()):
+                    if neighbour not in reached:
+                        reached.add(neighbour)
+                        stack.append(neighbour)
+            anchored.update(i for layer, i in reached if layer == 67)
+
+    claimed: dict[int, str] = {}
+    for pin_name, shapes in expanded.items():
+        if pin_name in SUPPLY_PIN_NET:
+            continue
+        frontier = [li.index_by_key[s.to_s()] for _layer, s in shapes if s.to_s() in li.index_by_key]
+        seen = set(frontier)
+        while frontier:
+            for pad in linked.get(frontier.pop(), set()) - seen - anchored:
+                other = claimed.setdefault(pad, pin_name)
+                if other != pin_name:
+                    raise ExtractionError(
+                        f"{cell.name}: poly contacts one pad to pins {other!r} and {pin_name!r} "
+                        "-- the cell declares them apart"
+                    )
+                seen.add(pad)
+                shapes.append((67, li.polygons[pad]))
+                frontier.append(pad)
 
 
 def _gather_regions(
@@ -477,18 +577,8 @@ def extract(layout, source: str, top_name: str | None = None) -> ExtractionResul
             pin_shape_cache[cell_name] = cached
         return cached
 
-    unlabeled_counter = [0]
-
-    def _name_for_root(root: tuple[int, int]) -> str:
-        name = root_name.get(root)
-        if name is not None:
-            return name
-        unlabeled_counter[0] += 1
-        name = f"net_{unlabeled_counter[0]:05d}"
-        root_name[root] = name
-        return name
-
     instances: list[vn.Instance] = []
+    signal_roots: list[tuple[vn.Instance, dict[str, tuple[int, int]]]] = []
     supply_pin_connections: dict[str, int] = {"VPWR": 0, "VGND": 0}
     driven_ports: set[str] = set()
     ff_by_family: dict[str, int] = {}
@@ -514,7 +604,7 @@ def extract(layout, source: str, top_name: str | None = None) -> ExtractionResul
             bbox = inst.cell.dbbox().transformed(inst.dcplx_trans)
             padded_bbox = bbox.enlarged(0.01, 0.01)
             name = _instance_name(cell_name, inst)
-            connections: dict[str, str] = {}
+            roots_by_pin: dict[str, tuple[int, int]] = {}
             for pin_name, shapes in pins.items():
                 if pin_name in SUPPLY_PIN_NET:
                     net = SUPPLY_PIN_NET[pin_name]
@@ -545,11 +635,10 @@ def extract(layout, source: str, top_name: str | None = None) -> ExtractionResul
                 root_list = sorted(pin_roots)
                 for other in root_list[1:]:
                     uf.union(root_list[0], other)
-                net = _name_for_root(uf.find(root_list[0]))
-                connections[pin_name] = net
-                if net in seen_ports and pin_name in vn.DRIVEN_PINS:
-                    driven_ports.add(net)
-            instances.append(vn.Instance(name=name, cell=cell_name, connections=connections))
+                roots_by_pin[pin_name] = root_list[0]
+            instance = vn.Instance(name=name, cell=cell_name, connections={})
+            instances.append(instance)
+            signal_roots.append((instance, roots_by_pin))
             if cls == InstanceClass.SEQUENTIAL:
                 fam = cell_family(cell_name)
                 ff_by_family[fam] = ff_by_family.get(fam, 0) + 1
@@ -565,6 +654,25 @@ def extract(layout, source: str, top_name: str | None = None) -> ExtractionResul
             # step 1); anything else would be a real, reportable surprise,
             # but none of sky130_fd_sc_hd's fill families expose one.
         instances.append(vn.Instance(name=name, cell=cell_name, connections={}))
+
+    # -- name the signal nets ------------------------------------------------
+    # After the last union, not as each pin resolves: a pin whose pads land on
+    # two nets (`_add_contacted_pads`) joins them, and a name given to either
+    # before that would leave one net under two names. A root a top-level
+    # label already named keeps that name; the rest are numbered in the order
+    # the pins first reached them.
+    unlabeled = 0
+    for instance, roots_by_pin in signal_roots:
+        for pin_name, root in roots_by_pin.items():
+            root = uf.find(root)
+            net = root_name.get(root)
+            if net is None:
+                unlabeled += 1
+                net = f"net_{unlabeled:05d}"
+                root_name[root] = net
+            instance.connections[pin_name] = net
+            if net in seen_ports and pin_name in vn.DRIVEN_PINS:
+                driven_ports.add(net)
 
     stats.emitted_instances = len(by_class[InstanceClass.LOGIC]) + len(by_class[InstanceClass.SEQUENTIAL])
     stats.fill_instances = len(by_class[InstanceClass.FILL])

@@ -22,8 +22,8 @@ results post of 2026-10-02; the reconciliation is the 2026-10-02 addendum in
 | Check | Evidence | State |
 |---|---|---|
 | Warm-up `04_final.gds` to gate-level netlist with `tools/extract`, equivalent to the published `01_netlist.v` | `scripts/warmup-regression.sh`, `evidence/warmup-regression.md` | in CI |
-| Same layout through `klt extract --abstract-cells`, equivalent to `01_netlist.v`, with a mutation check | `evidence/klt-extract.md` Run 2 and Run 4; `--require-klt` (#63, PR #64) | in CI, `klayout-tools==0.9.2` pinned |
-| `puzzle.gds` through both extractors, equivalent to `evidence/puzzle-extracted.v`, exactly one floating net | `scripts/puzzle-regression.sh`, `evidence/klt-extract.md` Run 3 (#68, PR #69) | in CI |
+| Same layout through `klt extract --abstract-cells`, equivalent to `01_netlist.v`, with a mutation check | `evidence/klt-extract.md` Run 2, Run 4 and Run 6; `--require-klt` (#63, PR #64) | in CI, `klayout-tools==0.10.0` pinned since 2026-12-17 |
+| `puzzle.gds` through both extractors, equivalent to `evidence/puzzle-extracted.v`, no floating net (one until 2026-12-17) | `scripts/puzzle-regression.sh`, `evidence/klt-extract.md` Run 3 (#68, PR #69) and Run 6 | in CI |
 | No upstream puzzle file tracked (`CLAUDE.md` §3) | `scripts/check-embargo.sh` | in CI |
 | `klt lvs` of the warm-up against `01_netlist.v` (signal-only) | `evidence/warmup-klt-lvs.md` Run 1 and Run 2, `evidence/warmup-klt-lvs-01.json` | **match** in both, run by hand on 2026-10-17 and 2026-11-14 (re-confirmed 2026-11-20 on `klt 0.9.3.dev2572`), not in CI; pinned as the expected verdict (#158) |
 | `klt lvs` of the warm-up against `02_netlist_with_power_rails.v` | same file, `evidence/warmup-klt-lvs-02.json` | **mismatch** in both runs, tool-side; 243 mismatches (242 errors) on `klt 0.9.2.dev1022` against Run 1's 159 — open upstream as klayout-tools#5632; pinned as the expected verdict in `evidence/warmup-klt-lvs-expected.json`, and `scripts/warmup-klt-lvs.sh` exits nonzero if it moves (#158) |
@@ -58,7 +58,9 @@ section).
 **The warm-up envelopes are under CI (#159).** `scripts/warmup-klt-lvs.sh --check-only` re-extracts
 the layout netlist and runs `klt lvs --check` on the committed envelopes in CI; it passes on the
 pinned 0.9.2 and fails on hash drift (`evidence/warmup-klt-lvs.md`, Run 3). Re-recording the
-envelopes still needs a klt past 0.9.2: 0.9.2 itself drops the `puzzle/` segment (#5631).
+envelopes still needs a klt past 0.9.2: 0.9.2 itself drops the `puzzle/` segment (#5631). Done
+2026-12-17: the pin moved to 0.10.0 and the envelopes were re-recorded on it, verdicts unchanged
+(`evidence/warmup-klt-lvs.md`, Run 4).
 
 **The 2026-11-13 "Now" list is done.** #75 (PR #103) updated the README's capability-gap
 section: it now states the gap as closed upstream and keeps the original wording as
@@ -82,7 +84,7 @@ verdict's first baseline run (#165) — so a matching puzzle compare is blocked 
 rather than here. Nine of the ten have been
 re-verified against a `klt` that contains the fix: #619 and #620 by `evidence/klt-extract.md`,
 #3748 and #3749 by Run 2 above, #5631 by Run 3 (fixed on `0.9.3.dev2572`; **not** in the
-published 0.9.2, so re-recording the envelopes waits for the next release), #5693 by
+published 0.9.2; the envelopes were re-recorded on 0.10.0, Run 4), #5693 by
 the puzzle Run 2 baseline on a throwaway build of the #7452 merge (`evidence/puzzle-klt-lvs.md`,
 Run 2 — the read succeeded; the mismatch it revealed is #7561), and #673, #674 and #675
 by the dated verification rows in `evidence/upstream.md`, run 2026-11-21 under #160
@@ -140,9 +142,8 @@ The human holds this section carried have cleared: #78 (Hermit: dead code in
 person: of the issues open as of 2026-11-24 (re-read from the API at 03:13Z),
 #205 and #218 are builder work in flight, not human holds. The `02`
 comparison cannot be re-checked until a released klt carries the #5632 fix, and a
-matching puzzle compare cannot be resolved while klayout-tools#7561 is open; re-recording the warm-up envelopes waits
-for the first klayout-tools release after 0.9.2 (#5631's fix), and no released klt
-yet carries the #5693 reader fix either — the puzzle Run 2 baseline had to build
+matching puzzle compare cannot be resolved while klayout-tools#7561 is open; the warm-up envelopes were re-recorded
+on 0.10.0 (#5631's fix released; Run 4), and no released klt was checked to carry the #5693 reader fix either — the puzzle Run 2 baseline had to build
 `6ca7e00` throwaway (#165).
 
 ## Not planned

@@ -29,10 +29,17 @@
 # leaves the warm-up regression green (CLAUDE.md §4). A missing or damaged
 # puzzle.gds still fails these steps: the layout --layout names is required.
 #
-# Also asserts the floating-net invariant (exactly one non-port net with loads
-# and no driver, in each netlist) and runs one mutation check (a dropped
-# instance must be rejected). All outputs go to build/ (gitignored); nothing
-# derived from puzzle.gds is committed (CLAUDE.md §3).
+# Also asserts the floating-net invariant with tools/floating-nets -- the
+# expected count, FLOATING_NETS below, is passed to both extractor outputs
+# explicitly, never left to the tool's standalone default of one. It is zero
+# since the reference extractor accounts for contacted internal pads
+# (evidence/klt-extract.md, Runs 5 and 6): the net that Runs 1-4 recorded as
+# one undriven two-load net is driven after all, through the pad that
+# cell-internal poly ties to a31oi_2.A1.
+#
+# Runs one mutation check (a dropped instance must be rejected). All outputs
+# go to build/ (gitignored); nothing derived from puzzle.gds is committed
+# (CLAUDE.md §3).
 #
 # Flags: --no-fetch (do not clone upstream; fail if puzzle/ is missing),
 #        --require-klt (a missing klt is a failure, not a skip).
@@ -58,6 +65,9 @@ done
 LAYOUT="$ROOT/puzzle/puzzle.gds"
 GOLDEN="$ROOT/evidence/puzzle-extracted.v"
 BUILD="$ROOT/build"
+# Non-port nets with loads and no driver that each extractor's netlist of
+# puzzle.gds must hold. Change it only with the evidence that moved it.
+FLOATING_NETS=0
 hr() { printf '%s\n' "------------------------------------------------------------"; }
 
 hr; echo "Puzzle extraction regression"; hr
@@ -87,7 +97,7 @@ echo; echo "1. Extractor self-test (tools/gds_extract.py) -> build/puzzle-extrac
 
 echo; echo "2. compare step 1's build/puzzle-extract.v against evidence/puzzle-extracted.v"; hr
 "$ROOT/tools/compare" "$BUILD/puzzle-extract.v" "$GOLDEN"
-"$ROOT/tools/floating-nets" "$BUILD/puzzle-extract.v"
+"$ROOT/tools/floating-nets" "$BUILD/puzzle-extract.v" --expect "$FLOATING_NETS"
 
 echo; echo "3. Inventory self-test, full layout only (GDS cell classification)"; hr
 "$ROOT/tools/test-inventory" --layout puzzle --smoke-only
@@ -101,7 +111,7 @@ if command -v klt >/dev/null 2>&1; then
   echo "klt: $(klt --version)"
   "$ROOT/tools/klt-extract" "$LAYOUT" -o "$BUILD/puzzle-klt.v"
   "$ROOT/tools/compare" "$BUILD/puzzle-klt.v" "$GOLDEN"
-  "$ROOT/tools/floating-nets" "$BUILD/puzzle-klt.v"
+  "$ROOT/tools/floating-nets" "$BUILD/puzzle-klt.v" --expect "$FLOATING_NETS"
   KLT_RESULT="PASSED (equivalent to puzzle-extracted.v)"
 
   echo; echo "6. Mutation check: a dropped instance must be rejected"; hr

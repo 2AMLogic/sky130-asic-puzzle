@@ -168,6 +168,14 @@ inferred.
 
 `iverilog -E evidence/puzzle-extracted.v -o /dev/null` — exits 0, no errors.
 
+**2026-12-17 addendum (issue #289).** `nets: 739` above, and the undriven
+two-load net it implies, describe the extractor before it accounted for
+contacted internal pads. The `a31oi_2.A1` input is reached from a second
+`li1` pad through cell-internal poly, and a driven route lands on that pad
+(`evidence/klt-extract.md`, Run 5). `evidence/puzzle-extracted.v` and
+`evidence/puzzle-netlist.json` were regenerated with 738 nets and no undriven
+net (Run 6). Every other figure in the report above is unchanged.
+
 ## Supply pins (VPWR/VGND/VPB/VNB): design decision and sanity check
 
 `VPWR`/`VPB` pins collapse to a single net name `"VPWR"`; `VGND`/`VNB` collapse
