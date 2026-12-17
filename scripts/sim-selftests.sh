@@ -26,6 +26,13 @@
 #                               against the generator that read one
 #                               history per input, and the change-list
 #                               pass count that pins the one pass)
+#   tools.sim.selftest_structure — always (in-memory graphs and inline
+#                               netlists; issue #300: the structural
+#                               report's ordered component lists against
+#                               the traversal that sorted again on every
+#                               return to a frame, and the successor-list
+#                               counts that pin one sort and one iterator
+#                               per frame)
 #   tools.sim.selftest_icarus   — iverilog (issue #178: the wrapper's
 #                               compiled/ran semantics, exercised with tiny
 #                               PDK-free testbenches — clean, compile-error,
@@ -136,6 +143,8 @@ run_py "tools.sim.selftest_seqmodel" tools.sim.selftest_seqmodel
 run_py "tools.sim.selftest_tracediff" tools.sim.selftest_tracediff
 
 run_py "tools.sim.selftest_testbench" tools.sim.selftest_testbench
+
+run_py "tools.sim.selftest_structure" tools.sim.selftest_structure
 
 # 2. Icarus wrapper semantics self-test — clean / compile-error /
 #    fatal-after-pass against tiny hand-written testbenches, and the same

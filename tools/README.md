@@ -321,6 +321,7 @@ Verilator, and is sufficient for this repo's 92-flop scale.
 | `tools/sim/seqmodel.py` | cycle-level Boolean model of a netlist: flops + topologically ordered gates (stage 7) |
 | `tools/sim/selftest_seqmodel.py` | self-tests `seqmodel.py`'s clock-path checks on six inline netlists (a direct and a buffered clock build the expected model; an undriven clock net, an inverter and a clock cycle raise their exact `ModelError`; a design with no flip-flop builds with no clock walk), counts instance-list scans in `build_model()` to pin the one clock-path index shared by every flip-flop (issue #245: two scans with flip-flops, one without, plus a control that patches the per-flip-flop rebuild back in), and checks that a gate with an input pin left unconnected raises a `ModelError` naming the instance, the cell and the pin rather than a raw `KeyError` (issue #254); needs no PDK, `iverilog`, `python-sat` or `puzzle/` file |
 | `tools/sim/structure.py` | flip-flop-level structural analysis: does the state decompose? (stage 7) |
+| `tools/sim/selftest_structure.py` | self-tests `structure.py`'s `_sccs` on in-memory graphs and inline netlists: directed fixtures pin the ordered component lists (a cycle, a self-loop, two disconnected components of equal size listed in traversal order rather than alphabetical, a hub whose sorted successors decide which cycle is listed first, and a 1,500-node chain and ring, both longer than the recursion limit), all 65,536 directed graphs on four vertices plus 300 seeded graphs in shuffled root order agree with the traversal that sorted again on every return to a frame (kept verbatim as the reference), `analyze` + `format_report` and the real `run_solve --structure` (solver collaborators mocked) render the reference's component section, and successor-list counts pin one sort and one iterator per frame (issue #300: 1,500 and 1,500 on the chain, where the reference sorts 2,999 and iterates none, with a control on the reference); needs no PDK, `iverilog`, `python-sat` or `puzzle/` file |
 | `tools/sim/bmc.py` | bounded model checking — CNF unrolling + SAT (stage 7) |
 | `tools/sim/solve.py` | the model → structure → solve → verify-by-simulation pipeline (stage 7) |
 | `tools/sim/run_solve.py` | CLI for that pipeline |
@@ -328,10 +329,10 @@ Verilator, and is sufficient for this repo's 92-flop scale.
 
 Which of these run in CI: `scripts/sim-selftests.sh` (issue #108) gates
 `selftest_pdk`, `selftest_seqmodel`, `selftest_tracediff`,
-`selftest_testbench`, `selftest_answer`, `selftest_portmap`,
-`selftest_celltable` (gated in by issue #122), `selftest_replay` and
-`selftest_solve` (gated in by issue #118), plus the directed
-`run_warmup_directed` run — the shift-load
+`selftest_testbench`, `selftest_structure`, `selftest_answer`,
+`selftest_portmap`, `selftest_celltable` (gated in by issue #122),
+`selftest_replay` and `selftest_solve` (gated in by issue #118), plus
+the directed `run_warmup_directed` run — the shift-load
 protocol's semantic gate, whose cases carry `expected_s` from `A + B == 496`
 (`selftest_replay` alone cannot catch a protocol mutation: it records and
 replays against the same netlist, so both sides move together). CI runs the
@@ -482,6 +483,23 @@ fetched file required):
 
 ```sh
 python3 -m tools.sim.selftest_testbench
+```
+
+Structural-report self-test (in-memory graphs pin the ordered component
+lists `_sccs` returns — a cycle, a self-loop, two disconnected components
+of equal size listed in traversal order rather than alphabetical, a hub
+whose sorted successors decide which cycle is listed first, and a
+1,500-node chain and ring, both longer than the recursion limit — check all
+65,536 directed graphs on four vertices plus 300 seeded graphs in shuffled
+root order against the traversal that sorted again on every return to a
+frame, kept verbatim as the reference, render the reference's component
+section through `analyze`, `format_report` and the real `run_solve
+--structure`, and count successor-list walks and iteration starts to pin
+one sort and one iterator per frame, with a control on the reference; no
+PDK, `iverilog`, `python-sat` or fetched file required):
+
+```sh
+python3 -m tools.sim.selftest_structure
 ```
 
 Multi-bit port-map self-test (exercises the per-bit-port `port_map`
