@@ -134,10 +134,10 @@ def build_model(nl: Netlist, tables: dict[str, CellTable], *, clock_port: str = 
         table = tables.get(inst.cell)
         if table is None:
             raise ModelError(f"no measured truth table for cell {inst.cell} (instance {inst.name})")
-        in_nets = tuple(inst.connections[p] for p in table.inputs)
         missing = [p for p in table.inputs if p not in inst.connections]
         if missing:
             raise ModelError(f"{inst.name} ({inst.cell}): input pins {missing} are unconnected")
+        in_nets = tuple(inst.connections[p] for p in table.inputs)
         out_nets: list[str | None] = []
         for pin in table.outputs:
             net = inst.connections.get(pin)

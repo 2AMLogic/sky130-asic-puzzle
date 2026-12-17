@@ -1,4 +1,5 @@
-"""Self-test `tools/sim/seqmodel.py`'s clock-path checks and their instance index.
+"""Self-test `tools/sim/seqmodel.py`'s clock-path checks, their instance index
+and its unconnected-input check.
 
 `build_model()` checks its single-clock assumption per flip-flop: each `CLK`
 is walked back to the clock port, and a cycle, an undriven net or a
@@ -27,8 +28,17 @@ pinned:
      check 2 plus one per flip-flop, so check 2 is not passing for a
      counter that is blind to the rebuild.
 
+`build_model()` also rejects a combinational gate with an unconnected input
+pin, naming the instance, the cell and the pins.  It read every input
+connection before making that check, so a missing pin raised a raw
+`KeyError` first and nothing was named (issue #254).  Pins are now validated
+before their connections are read:
+
+  4. [fixture] one two-input gate with input `B` left unconnected raises
+     `ModelError` naming `u_gate`, its cell and the missing pin `B`.
+
 Needs no PDK, no iverilog, no python-sat and no fetched upstream file:
-every netlist is built in memory, and the two combinational cells' truth
+every netlist is built in memory, and the three combinational cells' truth
 tables carry their real functions, so the pinned models are the ones a
 measured table gives.
 
@@ -52,10 +62,12 @@ from tools.sim.seqmodel import FlipFlop, Gate, SeqModel
 FLOP = "sky130_fd_sc_hd__dfxtp_2"
 CLKBUF = "sky130_fd_sc_hd__clkbuf_4"
 INV = "sky130_fd_sc_hd__inv_1"
+AND2 = "sky130_fd_sc_hd__and2_1"
 
 TABLES = {
     CLKBUF: CellTable(cell=CLKBUF, inputs=("A",), outputs=("X",), rows=("0", "1")),
     INV: CellTable(cell=INV, inputs=("A",), outputs=("Y",), rows=("1", "0")),
+    AND2: CellTable(cell=AND2, inputs=("A", "B"), outputs=("X",), rows=("0", "0", "0", "1")),
 }
 
 UNDRIVEN_CLOCK = "u_ff: clock net clk_orphan has no driver"
@@ -109,6 +121,12 @@ CYCLIC = _netlist(
     ["Q"],
 )
 NO_FLOPS = _netlist("noflops", [vn.Instance("u_inv", INV, {"A": "D", "Y": "Q"})], ["D"], ["Q"])
+OPEN_INPUT = _netlist(
+    "open_input",
+    [vn.Instance("u_gate", AND2, {"A": "A", "X": "X"})],
+    ["A"],
+    ["X"],
+)
 
 
 def _fan_out(flops: int) -> vn.Netlist:
@@ -247,8 +265,21 @@ class InstanceIndexScanControlTest(unittest.TestCase):
         self.assertEqual(counting.scans, 2 + flops)
 
 
+class UnconnectedInputTest(unittest.TestCase):
+    """Check 4: an unconnected gate input is a `ModelError` that names the pin."""
+
+    def test_missing_input_pin_is_reported_not_raised_as_a_key_error(self):
+        with self.assertRaises(seqmodel.ModelError) as raised:
+            seqmodel.build_model(OPEN_INPUT, TABLES)
+        message = str(raised.exception)
+        for named in ("u_gate", AND2, "B"):
+            with self.subTest(named=named):
+                self.assertIn(named, message)
+
+
 def main() -> int:
-    print("== tools/sim seqmodel self-test: clock-path checks + instance index ==")
+    print("== tools/sim seqmodel self-test: clock-path checks + instance index "
+          "+ unconnected input ==")
     suite = unittest.TestLoader().loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     passed = result.wasSuccessful()
