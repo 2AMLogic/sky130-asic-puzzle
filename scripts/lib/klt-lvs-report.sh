@@ -11,17 +11,23 @@
 # scope -- sourced, so it reads them there -- and runs under the caller's
 # `set -euo pipefail`.
 #
-# <envelope-path> is where the report is STAGED. Point it under build/, and
-# install it into evidence/ only once run_lvs has returned 0 and you have
-# post-processed it (the warm-up elides reference-side names). `klt lvs
-# --help` documents the contract: 0 is a verdict, 3 is a mismatch verdict, and
-# anything else -- the clean error of exit 1, which puts an {"error": ...}
-# envelope on stderr and nothing on stdout, or a crash -- produced no report
-# to keep. So run_lvs returns 0 only for the two verdict exits, after
-# summarising the staged report on stdout, and propagates every other exit
-# with the reference named; a caller that honours the nonzero return leaves
-# its committed envelope as it was. The warm-up once accepted `rc <= 3`, which
-# let an exit-1 error envelope through to be parsed as a report.
+# <envelope-path> is where the report is STAGED. The path is the caller's,
+# and it must belong to that run alone: run_lvs truncates it before klt
+# answers, a failed request included, so a fixed path shared by every run
+# lets a failed run empty another run's validated report (#301). Take it
+# from mktemp. Stage under build/ and install into evidence/ only once
+# run_lvs has returned 0 and you have post-processed it (the warm-up elides
+# reference-side names), or stage under evidence/ itself when the report is
+# published as written, so that installation is a rename (the puzzle; its
+# reference is this repo's own). `klt lvs --help` documents the contract: 0
+# is a verdict, 3 is a mismatch verdict, and anything else -- the clean error
+# of exit 1, which puts an {"error": ...} envelope on stderr and nothing on
+# stdout, or a crash -- produced no report to keep. So run_lvs returns 0
+# only for the two verdict exits, after summarising the staged report on
+# stdout, and propagates every other exit with the reference named; a caller
+# that honours the nonzero return leaves its committed envelope as it was.
+# The warm-up once accepted `rc <= 3`, which let an exit-1 error envelope
+# through to be parsed as a report.
 #
 # The request goes in on stdin so every path is relative to the repo root, the
 # same base `klt lvs --check` resolves them against when re-run from there.
