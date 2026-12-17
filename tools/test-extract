@@ -5,14 +5,24 @@ Run with no arguments:  `tools/test-extract`
 
     tools/test-extract --layout warmup --warmup-verilog FILE
     tools/test-extract --layout puzzle --puzzle-verilog FILE
+    tools/test-extract --layout warmup --smoke-only --warmup-verilog FILE
 
 `--layout` narrows the real-file smoke tests to one layout: `warmup` runs
-only the warm-up smoke test, `puzzle` only the puzzle smoke test. The
-synthetic and CLI failure checks run in every mode, and with no argument
-both smoke tests run (`npm test`). `scripts/warmup-regression.sh` selects
-`warmup` and `scripts/puzzle-regression.sh` selects `puzzle`, so the
-warm-up's extraction and comparison run once per CI run, on the warm-up
-side of the layout boundary of issue #238 (issue #242).
+only the warm-up smoke test, `puzzle` only the puzzle smoke test. With no
+argument both smoke tests run (`npm test`).
+`scripts/warmup-regression.sh` selects `warmup` and
+`scripts/puzzle-regression.sh` selects `puzzle`, so the warm-up's
+extraction and comparison run once per CI run, on the warm-up side of the
+layout boundary of issue #238 (issue #242).
+
+`--smoke-only` (opt-in, issue #269) runs only the real-file smoke tests
+`--layout` selects and drops the synthetic and CLI failure checks, which
+depend on no real layout; without it they run in every mode. CI reaches it
+through `scripts/warmup-regression.sh --extractor-smoke-only` (the 4
+`warmup:` checks), while `scripts/puzzle-regression.sh` keeps the full
+`--layout puzzle` run (23 checks), so CI runs each layout-independent
+extractor check once, at the puzzle step: the two label sets are disjoint
+and their union is the no-argument run's 27.
 
 With `--warmup-verilog FILE` or `--puzzle-verilog FILE` the same checks
 run, and that smoke test's Verilog -- otherwise written to a scratch
@@ -617,6 +627,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="all",
         help="real-file smoke test to run: warm-up only, puzzle only, or both (default)",
     )
+    parser.add_argument(
+        "--smoke-only",
+        action="store_true",
+        help="run only the real-file smoke tests --layout selects; skip the synthetic and CLI failure checks",
+    )
     output = parser.add_mutually_exclusive_group()
     output.add_argument(
         "--warmup-verilog",
@@ -665,20 +680,21 @@ def main(argv: list[str] | None = None) -> int:
         print("=" * 60)
         return summarize(results)
 
-    print("\n1. Synthetic, well-formed (rotation + naming + direction)")
-    test_well_formed_rotation_and_naming()
+    if not args.smoke_only:
+        print("\n1. Synthetic, well-formed (rotation + naming + direction)")
+        test_well_formed_rotation_and_naming()
 
-    print("\n2. Synthetic, conb_1-style HI/LO pins drive output ports")
-    test_conb_hi_lo_ports_are_outputs()
+        print("\n2. Synthetic, conb_1-style HI/LO pins drive output ports")
+        test_conb_hi_lo_ports_are_outputs()
 
-    print("\n3. Synthetic, unconnected pin (total-or-loud contract)")
-    test_unconnected_pin_is_hard_error()
+        print("\n3. Synthetic, unconnected pin (total-or-loud contract)")
+        test_unconnected_pin_is_hard_error()
 
-    print("\n4. Synthetic, spurious supply short")
-    test_spurious_supply_short_is_hard_error()
+        print("\n4. Synthetic, spurious supply short")
+        test_spurious_supply_short_is_hard_error()
 
-    print("\n5. Synthetic, region gathering in isolation (layer indices resolved once)")
-    test_gather_regions_resolves_layer_indices_once()
+        print("\n5. Synthetic, region gathering in isolation (layer indices resolved once)")
+        test_gather_regions_resolves_layer_indices_once()
 
     layouts = (
         (
@@ -714,8 +730,9 @@ def main(argv: list[str] | None = None) -> int:
             if destination is not None:
                 artifact = (staged, destination)
 
-        print("\n8. CLI GDS-open failure paths (no such file / could not read)")
-        test_cli_open_failures()
+        if not args.smoke_only:
+            print("\n8. CLI GDS-open failure paths (no such file / could not read)")
+            test_cli_open_failures()
 
         if artifact is not None and not any(status == FAIL for _, status, _ in results):
             staged, destination = artifact

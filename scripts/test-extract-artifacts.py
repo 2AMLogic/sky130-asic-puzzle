@@ -102,6 +102,33 @@ class ExtractArtifactsTest(unittest.TestCase):
         self.assertIn(str(dest), log)
         self.assertEqual(list(dest.iterdir()), [])
 
+    def test_smoke_only_publishes_warmup_file_without_layout_independent_checks(self):
+        dest = self.scratch / "warmup.v"
+        status, log = self.invoke("--layout", "warmup", "--smoke-only", "--warmup-verilog", dest)
+        self.assertEqual(status, 0, log)
+        self.assertIn("4 passed, 0 failed, 0 skipped", log)
+        self.assertEqual(dest.read_bytes(), (EVIDENCE / "warmup-extracted.v").read_bytes())
+        for family in (
+            "well-formed:", "conb:", "unconnected pin:", "supply short:", "gather:", "open-fail:",
+        ):
+            self.assertNotIn(family, log)
+
+    def test_smoke_only_failed_equivalence_preserves_warmup_file(self):
+        dest = self.scratch / "warmup.v"
+        original = b"previous output\x00\xff"
+        dest.write_bytes(original)
+
+        def reject(cmd):
+            if Path(cmd[1]).name == "compare":
+                return 1, "NOT EQUIVALENT", ""
+            return self.replay(cmd)
+
+        with patch.dict(self.main.__globals__, _run=reject):
+            status, log = self.invoke("--layout", "warmup", "--smoke-only", "--warmup-verilog", dest)
+        self.assertEqual(status, 1, log)
+        self.assertIn("FAIL   warmup: tools/compare reports EQUIVALENT", log)
+        self.assertEqual(dest.read_bytes(), original)
+
 
 if __name__ == "__main__":
     # Resolve KLayout before runpy temporarily makes tools/test-extract argv[0].
