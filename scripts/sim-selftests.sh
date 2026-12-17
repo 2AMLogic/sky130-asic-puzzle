@@ -11,6 +11,11 @@
 # What runs, and what each needs:
 #
 #   tools.sim.selftest_pdk      — always (no external dependency at all)
+#   tools.sim.selftest_seqmodel — always (inline netlists and truth tables;
+#                               issue #245: the clock-path checks for valid
+#                               and invalid clocks, and the instance-list
+#                               scan count that pins the one shared
+#                               clock-path index)
 #   tools.sim.selftest_icarus   — iverilog (issue #178: the wrapper's
 #                               compiled/ran semantics, exercised with tiny
 #                               PDK-free testbenches — clean, compile-error,
@@ -107,6 +112,8 @@ echo "prerequisites: iverilog=$HAVE_IV sky130_models=$HAVE_MODELS warmup_netlist
 
 # 1. PDK resolver self-test — mocks every source, so it always runs.
 run_py "tools.sim.selftest_pdk" tools.sim.selftest_pdk
+
+run_py "tools.sim.selftest_seqmodel" tools.sim.selftest_seqmodel
 
 # 2. Icarus wrapper semantics self-test — clean / compile-error /
 #    fatal-after-pass against tiny hand-written testbenches, and the same
