@@ -208,12 +208,11 @@ def resolve_cell_pin_shapes(layout, cell) -> dict[str, list[tuple[int, db.Polygo
     """
     result: dict[str, list[tuple[int, db.Polygon]]] = {}
     for name, found in _match_pin_shapes(layout, cell).items():
-        seen: set[str] = set()
+        seen: set[db.Polygon] = set()
         shapes: list[tuple[int, db.Polygon]] = []
         for target_layer, poly in found:
-            key = poly.to_s()
-            if key not in seen:
-                seen.add(key)
+            if poly not in seen:
+                seen.add(poly)
                 shapes.append((target_layer, poly))
         result[name] = shapes
     return result

@@ -38,9 +38,15 @@ Both summary formats are quoted verbatim as committed evidence
 byte-for-byte fixed: re-rendering either one -- even reordering the counts --
 silently falsifies those files, so a format change here means re-recording
 the evidence in the same commit.
+
+`count_polygon_serializations()` is the probe for a lookup keyed on a
+polygon itself: while its `with` block runs it counts the `to_s()` calls
+made on KLayout's polygon classes, so a check can show that none was.
 """
 
 from __future__ import annotations
+
+from contextlib import contextmanager
 
 PASS, FAIL, SKIP = "pass", "FAIL", "skip"
 
@@ -181,6 +187,39 @@ def check_cli_open_failures(check, script: str, tool: str, tmp_prefix: str) -> N
         with open(not_gds, "w", encoding="utf-8") as fh:
             fh.write("not a GDS stream")
         _check_open_failure("open-fail: could not read", not_gds, f"{tool}: could not read ")
+
+
+@contextmanager
+def count_polygon_serializations():
+    """Count the `to_s()` calls made on KLayout's polygon classes while the
+    caller's `with` block runs, and yield the one-element list the count is
+    kept in.
+
+    Both `db.Polygon` and `db.PolygonWithProperties` (the class
+    `Region.each()` yields) are counted, and both are restored when the
+    block exits. Needs an importable `klayout`, hence the local import:
+    this module is imported before `require_klayout()` has run.
+    """
+    from klayout import db
+
+    classes = (db.Polygon, db.PolygonWithProperties)
+    originals = [cls.to_s for cls in classes]
+    serializations = [0]
+
+    def _counting(real):
+        def _to_s(self):
+            serializations[0] += 1
+            return real(self)
+
+        return _to_s
+
+    for cls, real in zip(classes, originals):
+        cls.to_s = _counting(real)
+    try:
+        yield serializations
+    finally:
+        for cls, real in zip(classes, originals):
+            cls.to_s = real
 
 
 def _box(cell, layout, layer_num, datatype, x0, y0, x1, y1):

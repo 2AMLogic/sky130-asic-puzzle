@@ -16,12 +16,12 @@ warm-up regression green (issue #238).
 `--smoke-only` (opt-in, issue #243) runs only the real-file smoke tests
 `--layout` selects and drops the synthetic and CLI failure checks, which
 depend on no real layout. `scripts/warmup-regression.sh` keeps those
-families (35 checks with `--layout warmup`) and
+families (41 checks with `--layout warmup`) and
 `scripts/puzzle-regression.sh` passes `--layout puzzle --smoke-only` (the
 3 `puzzle:` checks), so CI runs each layout-independent check once: the two
-label sets are disjoint and their union is the no-argument run's 38.
+label sets are disjoint and their union is the no-argument run's 44.
 
-Eight families of check:
+Nine families of check:
 
 * **Synthetic, well-formed** -- a tiny in-memory cell built with KLayout's
   own API (no file on disk) carrying one pin on each of the four label
@@ -41,6 +41,13 @@ Eight families of check:
   Feeding either deduplicated view into the other would lose information,
   so both views must consume the shared match list *before* either
   deduplicates (issue #164).
+* **Synthetic, native view keyed by polygon** -- `gds_pins.resolve_cell_pin_shapes`
+   tells an already-listed marker by the polygon itself, on its equality
+   and hash, not by its text form (issue #321). Two markers whose hulls
+   coincide but whose holes differ are two shapes; a marker reached from
+   two label occurrences, or drawn again on a later layer, is one. The
+   order is the match order, the first layer is kept, no polygon is
+   serialized, and the JSON view keeps its own rule on the same match list.
 * **Synthetic, matcher enumeration counted** -- the shared search itself
   (`gds_pins._match_pin_shapes`) on a cell whose li1 layer carries three
   label occurrences, two overlapping `.pin` shapes under one label and an
@@ -62,7 +69,7 @@ Eight families of check:
   naming both the cell and the specific pin -- this is what proves the
   total-or-loud contract (issue #1) is enforced, not just documented.
 
-The first five synthetic families exercise both public resolvers on the
+The first six synthetic families exercise both public resolvers on the
 same cells: `resolve_cell_pins` (the JSON view) and
 `resolve_cell_pin_shapes` (the native view `tools/gds_extract.py` uses)
 share one label-to-shape search (issue #164), so each synthetic check that
@@ -97,7 +104,18 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
-from testutil import FAIL, SKIP, _box, _label, check_cli_open_failures, make_tracker, require_klayout, skip_all_no_klayout, summarize
+from testutil import (
+    FAIL,
+    SKIP,
+    _box,
+    _label,
+    check_cli_open_failures,
+    count_polygon_serializations,
+    make_tracker,
+    require_klayout,
+    skip_all_no_klayout,
+    summarize,
+)
 
 PINS = os.path.join(HERE, "pins")
 WARMUP_GDS = os.path.join(ROOT, "puzzle", "warmup", "04_final.gds")
@@ -278,6 +296,81 @@ def test_coincident_two_layer_pin() -> None:
         "coincident: native view keeps the first occurrence's layer (67)",
         shapes["A"][0][0] == 67,
         str(shapes.get("A")),
+    )
+
+
+def test_native_shapes_deduplicated_by_polygon() -> None:
+    """`resolve_cell_pin_shapes` tells an already-listed marker by the
+    polygon itself, on its equality and hash, not by its text form
+    (issue #321).
+
+    Pin `A` has two li1 markers whose hulls coincide and whose holes
+    differ, a second label occurrence that reaches both again, and, on
+    met1, a copy of the first marker. A hole is part of a polygon's
+    identity, so the two markers are two shapes; each is listed once
+    however many occurrences reach it; and the copy is the first marker
+    again on a later layer, so it adds nothing and the first layer is
+    kept. The JSON view keeps its own rule on the same match list.
+    Resolving the cell serializes no polygon.
+    """
+    import gds_pins
+
+    layout = db.Layout()
+    layout.dbu = 0.001
+    cell = layout.create_cell("sky130_fd_sc_hd__synthkey_2")
+    holed = db.Polygon(db.Box(0, 0, 300, 300))
+    holed.insert_hole(db.Box(100, 100, 200, 200))
+    other_hole = db.Polygon(db.Box(0, 0, 300, 300))
+    other_hole.insert_hole(db.Box(110, 100, 210, 200))
+    li1_pin, met1_pin = layout.layer(67, 16), layout.layer(68, 16)
+    for poly in (holed, other_hole):
+        cell.shapes(li1_pin).insert(poly)
+    cell.shapes(met1_pin).insert(holed)
+    _label(cell, layout, 67, 5, "A", 50, 50)
+    _label(cell, layout, 67, 5, "A", 250, 250)
+    _label(cell, layout, 68, 5, "A", 50, 50)
+
+    matches = gds_pins._match_pin_shapes(layout, cell)["A"]
+    layers = [layer for layer, _ in matches]
+    reached = [sum(1 for _, p in matches if p == poly) for poly in (holed, other_hole)]
+    check(
+        "native key: each occurrence reaches both li1 markers and the met1 copy is reached once",
+        layers == [67, 67, 67, 67, 68] and reached == [3, 2],
+        f"layers {layers}; matches per marker {reached}",
+    )
+
+    with count_polygon_serializations() as serializations:
+        shapes = gds_pins.resolve_cell_pin_shapes(layout, cell)["A"]
+
+    check(
+        "native key: markers whose hulls coincide but whose holes differ are two shapes, "
+        "each listed once",
+        len(shapes) == 2,
+        f"{len(shapes)} shape(s) for {len(matches)} matches",
+    )
+    walk = [s.polygon for s in cell.each_shape(li1_pin)]
+    check(
+        "native key: the shapes are the two li1 markers, in match order",
+        [p for _, p in shapes] == walk,
+        f"{[(layer, p.to_s()) for layer, p in shapes]}",
+    )
+    check(
+        "native key: a marker drawn again on a later layer adds no shape; the first layer is kept",
+        [layer for layer, _ in shapes] == [67, 67],
+        f"layers {[layer for layer, _ in shapes]}",
+    )
+    check(
+        "native key: resolving the cell serializes no polygon",
+        serializations[0] == 0,
+        f"{serializations[0]} to_s() calls",
+    )
+
+    result = gds_pins.resolve_cell_pins(layout, cell)
+    check(
+        "native key, JSON view: the same match list keeps the rounded-hull key "
+        "and the last matching layer (68/16)",
+        result.pins["A"].layer == (68, 16) and len(result.pins["A"].polygons) == 1,
+        str(result.pins.get("A")),
     )
 
 
@@ -580,21 +673,24 @@ def main(argv: list[str] | None = None) -> int:
         print("\n3. Synthetic, coincident two-layer pin (both views)")
         test_coincident_two_layer_pin()
 
-        print("\n4. Synthetic, matcher enumeration counted (once per used target layer)")
+        print("\n4. Synthetic, native view keyed by polygon (deduplication by the marker itself)")
+        test_native_shapes_deduplicated_by_polygon()
+
+        print("\n5. Synthetic, matcher enumeration counted (once per used target layer)")
         test_matcher_enumerates_each_target_layer_once()
 
-        print("\n5. Synthetic, mapping-only label source (both views)")
+        print("\n6. Synthetic, mapping-only label source (both views)")
         test_mapping_only_label_source()
 
-        print("\n6. Synthetic, deliberately corrupted (total-or-loud contract, both views)")
+        print("\n7. Synthetic, deliberately corrupted (total-or-loud contract, both views)")
         test_total_or_loud()
 
     if args.layout != "puzzle":
-        print("\n7. Real-file smoke test (warm-up, 18 cells)")
+        print("\n8. Real-file smoke test (warm-up, 18 cells)")
         _smoke_test("warmup", WARMUP_GDS, 18, required=args.layout == "warmup")
 
     if args.layout != "warmup":
-        print("\n8. Real-file smoke test (puzzle, 69 cells)")
+        print("\n9. Real-file smoke test (puzzle, 69 cells)")
         _smoke_test("puzzle", PUZZLE_GDS, 69, required=args.layout == "puzzle")
 
     if not args.smoke_only:
