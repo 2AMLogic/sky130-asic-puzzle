@@ -22,6 +22,15 @@ echo "Lint"
 echo "------------------------------------------------------------"
 
 # 1. Python tools compile.
+#
+# In memory (issue #231): `python3 -m py_compile` wrote bytecode for every
+# selected source, and a lint run both deleted a cache entry an earlier tool
+# invocation had left in tools/__pycache__ and left fresh bytecode under
+# tools/sim and tools/vcd. Nothing consumes lint's bytecode, so nothing is
+# written. The source is read as bytes, so compile() honours a PEP 263 coding
+# declaration as the interpreter does, and it goes through the full compiler
+# in 'exec' mode rather than ast.parse, which accepts a top-level `return`.
+# Use -B to suppress bytecode writes from imports while honoring PYTHONWARNINGS.
 py_files=()
 while IFS= read -r f; do py_files+=("$f"); done < <(
   find tools -type f \( -name '*.py' -o -perm -u+x \) 2>/dev/null | sort
@@ -29,7 +38,18 @@ while IFS= read -r f; do py_files+=("$f"); done < <(
 for f in "${py_files[@]:-}"; do
   [ -z "${f:-}" ] && continue
   head -n1 "$f" | grep -q 'python3' || [[ "$f" == *.py ]] || continue
-  if python3 -m py_compile "$f" 2>"$ERR"; then
+  if python3 -B - "$f" 2>"$ERR" <<'PY'
+import sys, traceback
+
+path = sys.argv[1]
+try:
+    with open(path, "rb") as fh:
+        compile(fh.read(), path, "exec")
+except Exception as err:
+    sys.stderr.write("".join(traceback.format_exception_only(err)))
+    sys.exit(1)
+PY
+  then
     note "ok" "$f compiles"
   else
     note "FAIL" "$f does not compile:"; sed 's/^/           /' "$ERR"; fail=1
@@ -151,8 +171,6 @@ while IFS= read -r f; do
     note "ok" "$f --help is header-only"
   fi
 done < <(find scripts -maxdepth 1 -type f -name '*.sh' | sort)
-
-rm -rf tools/__pycache__ 2>/dev/null || true
 
 echo "------------------------------------------------------------"
 if [ "$fail" -ne 0 ]; then
