@@ -230,9 +230,13 @@ jobs:
       - name: Warm-up regression (warm-up files only)
         # Runs tools/test-compare (comparator self-test + three mutation tests),
         # tools/test-inventory and tools/test-pins (inventory/pins self-tests,
-        # issue #10), and the end-to-end 04_final.gds -> extract -> compare gate.
-        # A missing/non-functional tools/extract is a hard failure, and so is a
-        # missing klt (--require-klt, issue #63). Warm-up files only.
+        # issue #10) with --layout warmup, and the end-to-end 04_final.gds ->
+        # extract -> compare gate. A missing/non-functional tools/extract is a
+        # hard failure, and so is a missing klt (--require-klt, issue #63).
+        # Warm-up files only: the two self-tests run their synthetic, warm-up
+        # and CLI failure checks here and their puzzle.gds assertions in the
+        # puzzle extraction regression below (issue #238), so a damaged
+        # puzzle.gds cannot fail this step.
         run: ./scripts/warmup-regression.sh --no-fetch --require-klt
 
       - name: Warm-up LVS envelopes reproduce (klt lvs --check)
@@ -251,7 +255,10 @@ jobs:
       - name: Puzzle extraction regression
         # issue #68: puzzle.gds -> tools/extract and klt extract -> compare
         # against evidence/puzzle-extracted.v, the one-floating-net invariant,
-        # and a mutation check. Outputs land in gitignored build/.
+        # and a mutation check. Also runs tools/test-inventory and
+        # tools/test-pins with --layout puzzle (issue #238): the full layout's
+        # instance counts and its zero-unresolved-pins check, which the warm-up
+        # regression no longer runs. Outputs land in gitignored build/.
         run: ./scripts/puzzle-regression.sh --no-fetch --require-klt
 
       - name: Assert no upstream puzzle file is tracked
