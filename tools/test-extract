@@ -15,7 +15,7 @@ this to feed its comparison and floating-net gate from the smoke test's
 extraction instead of running `tools/extract` on `puzzle/puzzle.gds` a
 second time.
 
-Six families of check:
+Seven families of check:
 
 * **Synthetic, well-formed** -- two tiny in-memory standard-cell instances
   (one plain, one placed with a 180-degree rotation -- the "highest-risk
@@ -34,6 +34,13 @@ Six families of check:
 * **Synthetic, spurious supply short** -- a net that resolves both a signal
   port label and a supply rail label to the same physically connected
   island. Must raise `ExtractionError` describing the conflict.
+* **Synthetic, region gathering in isolation** -- `gds_extract._gather_regions`
+  on a layout with a top cell, two placed standard-cell instances (plain and
+  rotated 180 degrees) and an `INTERNAL_*` (`other`) instance. Each
+  (layer, datatype) index must be looked up once per layout however many
+  cells contribute (issue #250), and the conductor/via regions must hold
+  exactly the top cell's and the placed cells' transformed shapes: nothing
+  from other datatypes, nothing from the `other` instance.
 * **Real-file smoke test** -- `tools/extract` against
   `puzzle/warmup/04_final.gds`, checked against `puzzle/warmup/01_netlist.v`
   via `tools/compare` (must report EQUIVALENT, matched fill-by-count), plus
@@ -235,6 +242,58 @@ def _layout_with_supply_short():
     return layout, top
 
 
+def _layout_for_gather_regions():
+    """Every source `gds_extract._gather_regions` reads or skips (issue #250).
+
+    The top cell draws an `li1` wire (67/20) and an `mcon` cut (67/44). One
+    standard-cell definition draws a `met1` pad (68/20) and a `via` cut
+    (68/44) and is placed twice: plain (`R0`, at y=3000) and rotated 180
+    degrees about (2000, 0), which sends a point (x, y) to (2000 - x, -y).
+    Both the top cell and that definition also draw same-layer-number decoys
+    on datatypes 16 (`.pin`) and 5 (label), which are not conductors and must
+    not be gathered. An `INTERNAL_*` instance -- `InstanceClass.OTHER` --
+    draws a `met2` shape (69/20), a layer this module does read, and must be
+    skipped anyway.
+    """
+    layout = db.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("test_top")
+    _box(top, layout, 67, 20, 0, 0, 1000, 100)
+    _box(top, layout, 67, 44, 100, 20, 200, 80)
+    _box(top, layout, 67, 16, 0, 200, 1000, 300)
+    _label(top, layout, 67, 5, "A", 500, 250)
+
+    cell = layout.create_cell("sky130_fd_sc_hd__synthgather_1")
+    _box(cell, layout, 68, 20, 0, 0, 400, 100)
+    _box(cell, layout, 68, 44, 50, 25, 150, 75)
+    _box(cell, layout, 68, 16, 0, 200, 400, 300)
+    cell_idx = cell.cell_index()
+    top.insert(db.CellInstArray(cell_idx, db.Trans(db.Trans.R0, 0, 3000)))
+    top.insert(db.CellInstArray(cell_idx, db.Trans(db.Trans.R180, 2000, 0)))
+
+    other = layout.create_cell("INTERNAL_9")
+    _box(other, layout, 69, 20, 0, 0, 500, 500)
+    top.insert(db.CellInstArray(other.cell_index(), db.Trans(db.Trans.R0, 5000, 5000)))
+    return layout, top
+
+
+class _CountingLayout:
+    """Stands in for the `db.Layout` argument of a function under test:
+    delegates everything to the real layout except `layer`, which it counts,
+    so a test can assert how many layer-index lookups the function made."""
+
+    def __init__(self, layout):
+        self._layout = layout
+        self.layer_calls = 0
+
+    def layer(self, *args):
+        self.layer_calls += 1
+        return self._layout.layer(*args)
+
+    def __getattr__(self, name):
+        return getattr(self._layout, name)
+
+
 # ---------------------------------------------------------------------------
 # tests
 # ---------------------------------------------------------------------------
@@ -332,6 +391,57 @@ def test_spurious_supply_short_is_hard_error() -> None:
         )
     else:
         check("supply short: raises ExtractionError", False, "no exception raised")
+
+
+def test_gather_regions_resolves_layer_indices_once() -> None:
+    import gds_extract as ge
+
+    layout, top = _layout_for_gather_regions()
+    counting = _CountingLayout(layout)
+    conductor_raw, via_raw = ge._gather_regions(counting, top)
+
+    def _shapes(region) -> list[str]:
+        return sorted(p.to_s() for p in region.merged().each())
+
+    def _expected(boxes) -> list[str]:
+        region = db.Region()
+        for box in boxes:
+            region.insert(box)
+        return _shapes(region)
+
+    pairs = len(ge.CONDUCTOR_LAYERS) + len(ge.VIA_LAYERS)
+    contributing = 1 + sum(
+        1 for inst in top.each_inst() if ge.classify(inst.cell.name) != ge.InstanceClass.OTHER
+    )
+    check(
+        "gather: layout.layer resolved once per (layer, datatype) pair, however many cells contribute",
+        counting.layer_calls == pairs,
+        f"{counting.layer_calls} lookups for {pairs} pairs and {contributing} contributing cells",
+    )
+
+    expected_conductor = {
+        67: [db.Box(0, 0, 1000, 100)],
+        68: [db.Box(0, 3000, 400, 3100), db.Box(1600, -100, 2000, 0)],
+    }
+    expected_via = {
+        67: [db.Box(100, 20, 200, 80)],
+        68: [db.Box(50, 3025, 150, 3075), db.Box(1850, -75, 1950, -25)],
+    }
+    for label, raw, expected in (
+        ("conductors", conductor_raw, expected_conductor),
+        ("vias", via_raw, expected_via),
+    ):
+        wrong = {}
+        for layer, region in raw.items():
+            got, want = _shapes(region), _expected(expected.get(layer, ()))
+            if got != want:
+                wrong[layer] = (got, want)
+        check(
+            f"gather: {label} are exactly the top cell's and placed cells' transformed shapes "
+            "(other datatypes and the 'other' instance excluded)",
+            not wrong,
+            f"layer -> (got, expected): {wrong}",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -518,13 +628,16 @@ def main(argv: list[str] | None = None) -> int:
     print("\n4. Synthetic, spurious supply short")
     test_spurious_supply_short_is_hard_error()
 
-    print("\n5. Real-file smoke test (warm-up: exact histogram + tools/compare EQUIVALENT)")
+    print("\n5. Synthetic, region gathering in isolation (layer indices resolved once)")
+    test_gather_regions_resolves_layer_indices_once()
+
+    print("\n6. Real-file smoke test (warm-up: exact histogram + tools/compare EQUIVALENT)")
     _smoke_warmup()
 
-    print("\n6. Real-file smoke test (puzzle: counts + ports, no ground truth to compare)")
+    print("\n7. Real-file smoke test (puzzle: counts + ports, no ground truth to compare)")
     _smoke_puzzle(args.puzzle_verilog)
 
-    print("\n7. CLI GDS-open failure paths (no such file / could not read)")
+    print("\n8. CLI GDS-open failure paths (no such file / could not read)")
     test_cli_open_failures()
 
     print("=" * 60)
