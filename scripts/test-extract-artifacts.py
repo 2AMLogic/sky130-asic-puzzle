@@ -4,6 +4,7 @@ import contextlib
 import io
 import runpy
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -103,4 +104,12 @@ class ExtractArtifactsTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    # Resolve KLayout before runpy temporarily makes tools/test-extract argv[0].
+    sys.path.insert(0, str(ROOT / "tools"))
+    from klayout_env import KlayoutResolutionError, ensure_klayout
+
+    try:
+        ensure_klayout()
+    except KlayoutResolutionError as exc:
+        sys.exit(f"{Path(__file__).name}: {exc}")
     unittest.main()

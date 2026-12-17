@@ -142,7 +142,11 @@ jobs:
         run: ./scripts/test-warmup-klt-lvs-args.sh
 
       - name: Extractor self-test preserves existing Verilog on failure
-        run: python3 scripts/test-extract-artifacts.py
+        # Start without KLayout to exercise the runner's interpreter handoff.
+        run: |
+          python3 -m venv --without-pip "$RUNNER_TEMP/extract-artifact-tests"
+          KLAYOUT_PYTHON="$(command -v python3)" \
+            "$RUNNER_TEMP/extract-artifact-tests/bin/python" scripts/test-extract-artifacts.py -v
 
       - name: Extraction mutation check selftest (no PDK, no puzzle files)
         # issue #194: exercises the shared drop-instance mutation helper
