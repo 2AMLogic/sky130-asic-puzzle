@@ -7,7 +7,11 @@ updated.
 
 ## Archives
 
+- [2026-10](work_log/WORK_LOG_2026-10.md)
+- [2026-09](work_log/WORK_LOG_2026-09.md)
 - [2026-08](work_log/WORK_LOG_2026-08.md)
+
+## Entries
 
 ### 2026-12-17
 
@@ -211,49 +215,3 @@ updated.
 ### 2026-10-21
 
 - **PR #56**: Bump Repo Skills 0.24.3 -> 0.24.7
-
-### 2026-10-17
-
-- **PR #54**: refactor: drop stale extract skip path and --require-extract from warmup regression
-- **Issue #53** (closed): Remove stale tools/extract skip path and --require-extract flag from warmup-regression
-- **PR #51**: refactor: reduce check-embargo.sh to the tracked-puzzle-files guard
-- **PR #49**: feat: run klt lvs on the warm-up layout against its published netlists
-- **PR #48**: feat: cross-check extraction with klt extract --abstract-cells
-- **Issue #50** (closed): Trim check-embargo.sh: privacy checks are unreachable since the embargo lifted
-- **Issue #47** (closed): Run klt lvs on the warm-up GDS against its published gate-level netlist (third-party layout, ground truth)
-- **Issue #46** (closed): Close the loop: extract the warm-up and puzzle GDS with klt extract --abstract-cells and compare with tools/extract
-
-### 2026-10-16
-
-- **PR #44**: Bump Repo Skills 0.24.1 -> 0.24.3
-
-### 2026-10-15
-
-- **PR #42**: Bump Repo Skills 0.19.5 -> 0.24.1
-
-### 2026-10-13
-
-- **PR #41**: chore(loom): drop onIdle [auditor] — follow the fleet idle-role setting
-
-### 2026-10-08
-
-- **Issue #26** (closed): Guard trigger: force-op:protected on git reset/checkout inside PR worktree
-
-### 2026-10-02
-
-- **PR #37**: docs: reconcile against Jane Street's ASIC puzzle results post
-
-### 2026-09-29
-
-- **PR #35**: refactor: share test-* record()/check()/_box()/_label() helpers via tools/testutil.py
-- **Issue #33** (closed): Remove duplicated record/check/_box/_label helpers across tools/test-* scripts
-
-### 2026-09-28
-
-- **PR #32**: chore: gitignore Repo Skills guard-hook logs
-- **Issue #31** (closed): gitignore: add .claude/skills/repo/logs/ so guard-hook logs don't block fleet resync (2am#1184)
-
-### 2026-09-26
-
-- **PR #29**: docs: annotate lifted privacy constraint in pre-submission briefs
-- **Issue #27** (closed): docs: stale "Private until 2026-09-04" strings survive the public flip
