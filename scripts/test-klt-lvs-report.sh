@@ -41,6 +41,7 @@ cp scripts/lib/*.sh "$repo/scripts/lib/"
 committed=(evidence/warmup-klt-lvs-01.json evidence/warmup-klt-lvs-02.json
   evidence/puzzle-klt-lvs-01.json)
 cp "${committed[@]}" evidence/puzzle-extracted.v "$repo/evidence/"
+evidence_files="$(ls -A "$repo/evidence")"
 # Both scripts fetch puzzle/ when their layout is absent; empty markers spare
 # the fetch. The preamble only tests the std-cell LEF with -f.
 : > "$repo/puzzle/warmup/04_final.gds"
@@ -144,6 +145,10 @@ new_case() {
 # intact <envelope>: the scratch repo's copy still matches the committed bytes.
 intact() { cmp "$1" "$repo/$1"; }
 
+# evidence_clean: the scratch repo's evidence/ holds exactly the files the
+# run started with -- no private staging directory outlived the run.
+evidence_clean() { [ "$(ls -A "$repo/evidence")" = "$evidence_files" ]; }
+
 # elided <envelope>: no reference-side identifier survives, while the layout
 # side and the hashes `klt lvs --check` reads do.
 elided() {
@@ -245,7 +250,8 @@ if [ "$CASE_RC" -eq 0 ] \
     && grep -q 'rc=1' <<<"$CASE_ERR" && grep -q 'probe failed' <<<"$CASE_ERR" \
     && cmp "$scratch/mismatch.json" "$repo/evidence/puzzle-klt-lvs-01.json" \
     && grep -q '^puzzle-extracted.v: status=mismatch .*mismatches=30$' <<<"$CASE_OUT" \
-    && gate_reached evidence/puzzle-klt-lvs-expected.json 01:evidence/puzzle-klt-lvs-01.json; then
+    && gate_reached evidence/puzzle-klt-lvs-expected.json 01:evidence/puzzle-klt-lvs-01.json \
+    && evidence_clean; then
   pass "puzzle probe failure falls through to the committed reference and its gate"
 else
   err "puzzle probe failure (rc=$CASE_RC, stdout=$CASE_OUT, stderr=$CASE_ERR)"
@@ -273,7 +279,7 @@ if [ "$CASE_RC" -eq 1 ] \
     && intact evidence/puzzle-klt-lvs-01.json \
     && grep -q 'rc=1' <<<"$CASE_ERR" && grep -q 'evidence/puzzle-extracted.v' <<<"$CASE_ERR" \
     && grep -q 'nothing installed' <<<"$CASE_ERR" \
-    && gate_not_reached; then
+    && gate_not_reached && evidence_clean; then
   pass "puzzle exit-1 on the committed reference leaves its envelope intact, exits 1"
 else
   err "puzzle exit-1 on committed reference (rc=$CASE_RC, stdout=$CASE_OUT, stderr=$CASE_ERR)"
@@ -293,19 +299,22 @@ else
   err "warm-up --check-only (rc=$CASE_RC, stdout=$CASE_OUT, stderr=$CASE_ERR)"
 fi
 
-# 7. Pause a successful recording after redaction and before publication.
-#    Run a second recording that fails on 01, then resume the first and
-#    compare the installed bytes with its completed report from the pause.
-new_case
-answer 01_netlist 0 "$scratch/match.json"
-answer 02_netlist_with_power_rails 3 "$scratch/mismatch.json"
+# 7. Pause a successful recording immediately before it publishes an
+#    envelope. Run a second recording of the same script that exits 1, then
+#    resume the first and compare the installed bytes with the report it had
+#    completed at the pause. Each recorder once published through a path
+#    every run shared, which the failed run's redirect could empty before
+#    the first run published it (#253, #301).
 export KLT_REAL_CP KLT_REAL_MV
 KLT_REAL_CP="$(command -v cp)"
 KLT_REAL_MV="$(command -v mv)"
 cat > "$scratch/bin/mv" <<'EOF'
 #!/usr/bin/env bash
+# Publication double: before the mv or cp whose destination is
+# $KLT_PUBLISH_TARGET, save the bytes about to be installed as
+# $KLT_PUBLISH_PAUSE/expected and wait for $KLT_PUBLISH_PAUSE/resume.
 set -euo pipefail
-if [ -n "${KLT_PUBLISH_PAUSE:-}" ] && [ "${!#}" = evidence/warmup-klt-lvs-01.json ]; then
+if [ -n "${KLT_PUBLISH_PAUSE:-}" ] && [ "${!#}" = "${KLT_PUBLISH_TARGET:-}" ]; then
   "$KLT_REAL_CP" "${@: -2:1}" "$KLT_PUBLISH_PAUSE/expected"
   : > "$KLT_PUBLISH_PAUSE/ready"
   for ((attempt = 0; attempt < 200; attempt++)); do
@@ -322,37 +331,79 @@ EOF
 chmod +x "$scratch/bin/mv"
 # Also intercept the old publication command so this case reproduces the race.
 ln "$scratch/bin/mv" "$scratch/bin/cp"
-KLT_PUBLISH_PAUSE="$case_dir" invoke_script warmup-klt-lvs.sh >/dev/null 2>"$scratch/first-err" &
-first_pid=$!
-first_case="$case_dir"
-for ((attempt = 0; attempt < 200; attempt++)); do
-  if [ -e "$first_case/ready" ]; then break; fi
-  sleep 0.05
-done
 
-case_dir="$scratch/second-case"
-mkdir "$case_dir"
-answer 01_netlist 1
-overlap_ok=0
-if [ -e "$first_case/ready" ]; then
-  run_script warmup-klt-lvs.sh
-  if [ "$CASE_RC" -eq 1 ] && grep -q 'rc=1' <<<"$CASE_ERR" \
-      && intact evidence/warmup-klt-lvs-01.json && gate_not_reached; then
-    overlap_ok=1
+# overlap <script> <envelope> <failing-stem> [<passing-stem>...]: with the
+# first run's answers already in $case_dir, run <script> in the background
+# paused before it publishes <envelope>; run a second <script> over the same
+# repo that exits 1 for <failing-stem> and 0 with the match report for each
+# <passing-stem>; then resume the first and wait for it. Leaves $case_dir at
+# the first run's case directory, OVERLAP_OK set when the second run exited 1
+# with the envelope intact and its gate unreached, and OVERLAP_FIRST_RC.
+overlap() {
+  local script="$1" envelope="$2" failing="$3" first_case="$case_dir" first_pid rc=0 stem
+  shift 3
+  KLT_PUBLISH_PAUSE="$first_case" KLT_PUBLISH_TARGET="$envelope" \
+    invoke_script "$script" >/dev/null 2>"$scratch/first-err" &
+  first_pid=$!
+  for ((attempt = 0; attempt < 200; attempt++)); do
+    if [ -e "$first_case/ready" ]; then break; fi
+    sleep 0.05
+  done
+
+  case_dir="$scratch/second-case"
+  rm -rf -- "$case_dir"
+  mkdir "$case_dir"
+  for stem in "$@"; do answer "$stem" 0 "$scratch/match.json"; done
+  answer "$failing" 1
+  OVERLAP_OK=0
+  if [ -e "$first_case/ready" ]; then
+    run_script "$script"
+    if [ "$CASE_RC" -eq 1 ] && grep -q 'rc=1' <<<"$CASE_ERR" \
+        && intact "$envelope" && gate_not_reached; then
+      OVERLAP_OK=1
+    fi
   fi
-fi
-: > "$first_case/resume"
-first_rc=0
-wait "$first_pid" || first_rc=$?
-case_dir="$first_case"
-if [ "$overlap_ok" -eq 1 ] && [ "$first_rc" -eq 0 ] \
-    && cmp "$first_case/expected" "$repo/evidence/warmup-klt-lvs-01.json" \
+  : > "$first_case/resume"
+  wait "$first_pid" || rc=$?
+  OVERLAP_FIRST_RC=$rc
+  case_dir="$first_case"
+}
+
+# 7. Warm-up: the second run fails on 01, the reference whose report the
+#    first run is about to publish.
+new_case
+answer 01_netlist 0 "$scratch/match.json"
+answer 02_netlist_with_power_rails 3 "$scratch/mismatch.json"
+overlap warmup-klt-lvs.sh evidence/warmup-klt-lvs-01.json 01_netlist
+if [ "$OVERLAP_OK" -eq 1 ] && [ "$OVERLAP_FIRST_RC" -eq 0 ] \
+    && cmp "$case_dir/expected" "$repo/evidence/warmup-klt-lvs-01.json" \
     && elided evidence/warmup-klt-lvs-01.json \
     && gate_reached evidence/warmup-klt-lvs-expected.json \
       01:evidence/warmup-klt-lvs-01.json 02:evidence/warmup-klt-lvs-02.json; then
   pass "a failed overlapping warm-up leaves the first run's redacted report intact"
 else
-  err "overlapping warm-up (first rc=$first_rc, stderr=$(cat "$scratch/first-err"))"
+  err "overlapping warm-up (first rc=$OVERLAP_FIRST_RC, stderr=$(cat "$scratch/first-err"))"
+fi
+
+# 8. Puzzle (#301): the second run fails on the committed reference while
+#    the first is about to publish. The puzzle recorder once wrote every
+#    run's report to one fixed build/ file and copied it into evidence/, so
+#    the failed run emptied the first run's validated report through the
+#    runner's redirect and the first published the zero bytes. The report is
+#    now staged privately under evidence/ and renamed into place: the first
+#    run publishes its own validated bytes and reaches its gate.
+new_case
+answer puzzle-klt-lvs-busport 0 "$scratch/match.json"
+answer puzzle-extracted 3 "$scratch/mismatch.json"
+overlap puzzle-klt-lvs.sh evidence/puzzle-klt-lvs-01.json puzzle-extracted puzzle-klt-lvs-busport
+if [ "$OVERLAP_OK" -eq 1 ] && [ "$OVERLAP_FIRST_RC" -eq 0 ] \
+    && cmp "$case_dir/expected" "$repo/evidence/puzzle-klt-lvs-01.json" \
+    && cmp "$scratch/mismatch.json" "$repo/evidence/puzzle-klt-lvs-01.json" \
+    && gate_reached evidence/puzzle-klt-lvs-expected.json 01:evidence/puzzle-klt-lvs-01.json \
+    && evidence_clean; then
+  pass "a failed overlapping puzzle run leaves the first run's report intact"
+else
+  err "overlapping puzzle (first rc=$OVERLAP_FIRST_RC, stderr=$(cat "$scratch/first-err"))"
 fi
 
 echo "------------------------------------------------------------"

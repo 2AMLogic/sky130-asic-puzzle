@@ -210,8 +210,13 @@ extracts to a gate-level netlist that `tools/compare` reports **equivalent** to
 has not published the puzzle netlist, so there is still no gate-for-gate ground truth (see
 `evidence/extraction-notes.md`). Their results post does confirm three things the
 extraction led to: the answer, the Star Battle checker structure, and one undriven `a31oi`
-input on the `TWO NOT TOUCH` path. Jane Street left that net in on purpose as an egg, and
-it is `net_00575` in `evidence/puzzle-extracted.v`.
+input on the `TWO NOT TOUCH` path. Jane Street left that net in on purpose as an egg.
+**Amended 2026-12-17:** the committed `evidence/puzzle-extracted.v` no longer holds that
+input as undriven. The layout connects it, through cell-internal poly, to the pad a driven
+route lands on (`evidence/klt-extract.md`, Run 5), so the reference extractor now joins the
+two and the golden has 738 signal nets and none undriven (Run 6). The answer reproduces on
+the corrected golden; the other simulation records in `evidence/` were made on the previous,
+739-net golden.
 
 **Results, 2026-10-02.** Not featured. Of the six intended Easter eggs, the submission
 carried three. The rest, along with the floating-net bonus egg, were found after the close
@@ -344,3 +349,14 @@ messages by solver to exhaustion and got exactly five, and also solved the recov
 directly; Ebert's no-Z3 backtracking is the SAT-independent uniqueness check. Nothing about
 this record's *findings* is unique to it. What is particular to it is the per-cell `klt`
 extraction trail and the warm-up regression — the reason the repo exists.
+
+**Amended 2026-12-17, after tracing the floating net's contacts (`evidence/klt-extract.md`,
+Runs 5 and 6).** Item (1) needs one more correction, and it is about the layout rather than
+the message. `net_00575` was undriven only in our extraction. Inside `a31oi_2` a second `li1`
+pad sits on the `A1` gate poly, and the `and2_2.X` → `nor3_2.C` route lands on that pad, so
+the input is driven after all; removing that pad's licon or its mcon in memory restores the
+two separate nets. The reference extractor and `klt` from 0.10.0 on now both extract the
+joined netlist: 738 signal nets, none undriven. The names after the join are renumbered, so
+`net_00575` in the records above names a net of the previous golden. `evidence/puzzle-answer.md`
+reproduces on the corrected netlist. The failure-message records that read the net as a free
+input were not re-run.

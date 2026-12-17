@@ -29,7 +29,7 @@ from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
-from tools.sim.seqmodel import SeqModel
+from tools.sim.seqmodel import Gate, SeqModel
 
 
 @dataclass
@@ -58,14 +58,14 @@ class StructureReport:
         return len(self.weak_components) > 1
 
 
-def _cone(model: SeqModel, net: str, q_owner: dict[str, str]) -> tuple[set[str], set[str]]:
-    """Combinational fan-in of `net`, stopping at flop outputs and inputs."""
-    producer: dict[str, tuple] = {}
-    for gate in model.gates:
-        for out in gate.out_nets:
-            if out is not None:
-                producer[out] = gate
-    inputs = set(model.inputs)
+def _cone(
+    net: str, q_owner: dict[str, str], producer: dict[str, Gate], inputs: set[str]
+) -> tuple[set[str], set[str]]:
+    """Combinational fan-in of `net`, stopping at flop outputs and inputs.
+
+    `producer` (net -> driving gate) and `inputs` are the index `analyze()`
+    builds once for every cone; `seen` is this cone's own.
+    """
     ff_srcs: set[str] = set()
     pi_srcs: set[str] = set()
     seen: set[str] = set()
@@ -103,12 +103,15 @@ def analyze(model: SeqModel) -> StructureReport:
     for n in ["1'b0", "1'b1", *model.undriven_nets]:
         depth[n] = 0
     max_depth = 0
+    producer: dict[str, Gate] = {}
     for gate in model.gates:
         d = 1 + max([depth.get(n, 0) for n in gate.in_nets], default=0)
         for out in gate.out_nets:
             if out is not None:
                 depth[out] = d
+                producer[out] = gate
         max_depth = max(max_depth, d)
+    inputs = set(model.inputs)
 
     report = StructureReport(
         ff_cells=Counter(ff.cell for ff in model.ffs),
@@ -124,14 +127,14 @@ def analyze(model: SeqModel) -> StructureReport:
     report.preds = {n: set() for n in names}
     report.succs = {n: set() for n in names}
     for ff in model.ffs:
-        srcs, pis = _cone(model, ff.d_net, q_owner)
+        srcs, pis = _cone(ff.d_net, q_owner, producer, inputs)
         report.preds[ff.name] = srcs
         report.input_driven[ff.name] = pis
         for s in srcs:
             report.succs[s].add(ff.name)
 
     report.output_cones = {
-        name: _cone(model, name, q_owner)[0] for name in model.outputs
+        name: _cone(name, q_owner, producer, inputs)[0] for name in model.outputs
     }
 
     report.weak_components = _weak_components(names, report.preds, report.succs)

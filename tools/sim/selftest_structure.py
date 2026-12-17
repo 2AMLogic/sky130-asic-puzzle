@@ -1,45 +1,35 @@
-"""Self-test `_sccs` in `tools/sim/structure.py`: one sorted successor list per frame.
+"""Self-test `analyze()` in `tools/sim/structure.py`.
 
-`_sccs` is the structural report's strongly-connected-component pass, an
-iterative Tarjan over the flip-flop state graph that visits a node's
-successors in sorted order.  It sorted a node's successor list again every
-time control returned to that node's frame from a child, and carried a
-numeric position and a descent flag in the frame to resume the same list
-(issue #300).  Each frame now holds an iterator over the sorted successors:
-made once when the frame is pushed, resumed after a child comes off the
-stack, exhausted when the node finalizes.  A 1,500-node chain walked 2,999
-successor lists before; it walks 1,500 now.
+The structural report walked the combinational fan-in cone of every
+flip-flop's D pin and every output, and each `_cone()` call rebuilt the
+same two lookups before it walked: a net -> gate index over every gate
+output, and the primary-input set.  The model does not change during an
+analysis, so all of those were identical (issue #299).
 
-Reusing one sorted list must not move what the report *says*, so both
-halves are pinned against the traversal as it was before #300, kept
-verbatim below as `_reference_sccs`:
+One index now serves every cone.  It is built in the depth walk, which
+already visits each gate output in model order, and the traversal takes it
+and the input set as parameters.  Sharing them must not move what a report
+*is*, so both halves are pinned against `analyze()` as it was before #299,
+kept verbatim below as `_reference_report()`:
 
-  1. [fixture] a cycle, a self-loop, two disconnected components of equal
-     size and a hub feeding two cycles give their exact ordered component
-     lists, and a chain longer than the recursion limit and a ring of the
-     same length give the reference's; each also agrees with the reference
-     from a reversed and a shuffled root order.
-  2. [corpus] all 65,536 directed graphs on four named vertices,
-     self-loops included, and 300 seeded graphs of up to 60 vertices in
-     shuffled root order give the reference's ordered component lists, and
-     the corpus is counted to reach a multi-node component, a self-loop, a
-     graph that is one component and equal-size components listed out of
-     alphabetical order.
-  3. [report] `format_report` renders the same component section from
-     either traversal, through `analyze` on inline netlists — two rings
-     and a 1,200-flop chain — and `run_solve --structure` prints that
-     section from the real `main()`, with its solver collaborators mocked.
-  4. [scan] the chain sorts each successor list once and starts iterating
-     it once — 1,500 walks, 1,500 starts — and so does every fixture and
-     the ring.
-  5. [control] the reference is counted at the 2,999 walks it took before
-     and at no start, since it indexes by position, so check 4 is not
-     passing for a counter that is blind to the re-sorting or that counts
-     a sort as a start.
+  1. [fixture] three in-memory models — two shift registers with hold
+     stages, a cluster with feedback, and a counter broadcast to a shift
+     chain — build to the expected `StructureReport`, field for field,
+     and so does the reference on each of them.
+  2. [corpus] 1,000 seeded models have gates in topological order and
+     give the reference's report. The corpus is counted to reach each
+     kind of cone and state graph the report distinguishes.
+  3. [scan] the fixtures and models with two to twenty-four fan-in roots —
+     a flip-flop D pin or an output each — pass over the gate list once,
+     whatever the number of roots, and a model with no root or no gate
+     still makes its one depth pass.
+  4. [control] the reference on the same models is counted at one pass per
+     fan-in root plus the depth pass, so check 3 is not passing for a
+     counter that is blind to the per-cone rebuild.
 
-Needs no PDK, no iverilog, no python-sat and no fetched upstream file:
-every graph is built in memory and every netlist is inline, and the one
-combinational cell's truth table carries its real function.
+`analyze()` reads connectivity only, so every gate carries a truth table
+of the right pin count and arbitrary rows.  Needs no PDK, no iverilog, no
+python-sat and no fetched upstream file: every model is built in memory.
 
 Run it with:
 
@@ -48,510 +38,605 @@ Run it with:
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
-import io
-import itertools
 import random
 import sys
-import tempfile
 import unittest
-from pathlib import Path
-from types import ModuleType, SimpleNamespace
-from unittest import mock
+from collections import Counter
 
-from tools import verilog_netlist as vn
-from tools.sim import run_solve, seqmodel, structure
+from tools.sim import structure
 from tools.sim.celltable import CellTable
+from tools.sim.seqmodel import FlipFlop, Gate, SeqModel
+from tools.sim.structure import StructureReport
 
-FLOP = "sky130_fd_sc_hd__dfxtp_2"
-AND2 = "sky130_fd_sc_hd__and2_1"
-
-TABLES = {
-    AND2: CellTable(cell=AND2, inputs=("A", "B"), outputs=("X",), rows=("0", "0", "0", "1")),
-}
-
-LONG = 1500
-CHAIN_FLOPS = 1200
-FOUR = ["n0", "n1", "n2", "n3"]
-CORPUS_SEEDS = 300
-
-
-def _reference_sccs(names: list[str], succs: dict[str, set[str]]) -> list[list[str]]:
-    """`_sccs` as it was before #300.
-
-    A position and a descent flag per frame, and the successor list sorted
-    again on every return to the frame.
-    """
-
-    index: dict[str, int] = {}
-    low: dict[str, int] = {}
-    on_stack: dict[str, bool] = {}
-    stack: list[str] = []
-    result: list[list[str]] = []
-    counter = 0
-
-    for root in names:
-        if root in index:
-            continue
-        work: list[tuple[str, int]] = [(root, 0)]
-        while work:
-            v, pos = work[-1]
-            if pos == 0:
-                index[v] = low[v] = counter
-                counter += 1
-                stack.append(v)
-                on_stack[v] = True
-            recursed = False
-            children = sorted(succs[v])
-            while pos < len(children):
-                w = children[pos]
-                pos += 1
-                if w not in index:
-                    work[-1] = (v, pos)
-                    work.append((w, 0))
-                    recursed = True
-                    break
-                if on_stack.get(w):
-                    low[v] = min(low[v], index[w])
-            if recursed:
-                continue
-            work[-1] = (v, pos)
-            if low[v] == index[v]:
-                comp = []
-                while True:
-                    w = stack.pop()
-                    on_stack[w] = False
-                    comp.append(w)
-                    if w == v:
-                        break
-                result.append(sorted(comp))
-            work.pop()
-            if work:
-                u = work[-1][0]
-                low[u] = min(low[u], low[v])
-    return sorted(result, key=len, reverse=True)
+CORPUS_SEEDS = 1000
+CONSTANTS = ("1'b0", "1'b1")
+CELL_KINDS = (
+    ("inv", 1, 1),
+    ("buf", 1, 1),
+    ("and2", 2, 1),
+    ("or2", 2, 1),
+    ("xor2", 2, 1),
+    ("nand2", 2, 1),
+    ("nand3", 3, 1),
+    ("or3", 3, 1),
+    ("mux2", 3, 1),
+    ("nor4", 4, 1),
+    ("split", 2, 2),
+)
+FLOP_CELLS = ("dfrtp_2", "dfstp_2", "dfxtp_2")
 
 
-def _graph(names: list[str], edges: list[tuple[str, str]]) -> tuple[list[str], dict[str, set[str]]]:
-    """`names` in root order, and the successor sets the edges `a -> b` add up to."""
-
-    succs = {n: set() for n in names}
-    for a, b in edges:
-        succs[a].add(b)
-    return list(names), succs
-
-
-def _ring(names: list[str]) -> list[tuple[str, str]]:
-    """The edges that close `names`, in the order given, into one cycle."""
-
-    return list(zip(names, names[1:] + names[:1]))
-
-
-CHAIN_NAMES = [f"c{i:04d}" for i in range(LONG)]
-
-
-def _two_rings() -> tuple[list[str], dict[str, set[str]]]:
-    """Two 3-cycles, on a..c and on d..f, with the second one named first.
-
-    The ring on d, e, f is reached first and so is listed first, ahead of
-    the alphabetically earlier a, b, c: the order of two equal-size
-    components is the traversal's, not the names'.
-    """
-
-    return _graph(["f", "e", "d", "c", "b", "a"], _ring(["a", "b", "c"]) + _ring(["d", "e", "f"]))
-
-
-def _hub() -> tuple[list[str], dict[str, set[str]]]:
-    """`hub` feeding a cycle under `za` and a cycle under `aa`.
-
-    The hub's successors are visited sorted, so the cycle under aa is
-    entered, and listed, before the one under za whatever the sets yield.
-    """
-
-    return _graph(
-        ["hub", "za", "zb", "aa", "ab"],
-        [("hub", "za"), ("hub", "aa")] + _ring(["za", "zb"]) + _ring(["aa", "ab"]),
+def _table(cell: str, n_inputs: int, n_outputs: int) -> CellTable:
+    return CellTable(
+        cell=cell,
+        inputs=tuple(f"A{k}" for k in range(n_inputs)),
+        outputs=tuple(f"Y{k}" for k in range(n_outputs)),
+        rows=tuple("0" * n_outputs for _ in range(2**n_inputs)),
     )
 
 
-SMALL = {
-    "cycle": _graph(["a", "b", "c", "d"], _ring(["a", "b", "c", "d"])),
-    "self-loop": _graph(["s", "t"], [("s", "s")]),
-    "two rings": _two_rings(),
-    "hub": _hub(),
-    "no nodes": _graph([], []),
-    "isolated nodes": _graph(["x", "y", "z"], []),
-}
-EXPECTED = {
-    "cycle": [["a", "b", "c", "d"]],
-    "self-loop": [["s"], ["t"]],
-    "two rings": [["d", "e", "f"], ["a", "b", "c"]],
-    "hub": [["aa", "ab"], ["za", "zb"], ["hub"]],
-    "no nodes": [],
-    "isolated nodes": [["x"], ["y"], ["z"]],
-}
-def _chain(names: list[str]) -> tuple[list[str], dict[str, set[str]]]:
-    """`names` in order, each node the only successor of the one before it.
-
-    A chain has no cycle, and the deepest frame finalizes first, so its
-    nodes are listed last to first.
-    """
-
-    return _graph(names, list(itertools.pairwise(names)))
+TABLES = {cell: _table(cell, n_inputs, n_outputs) for cell, n_inputs, n_outputs in CELL_KINDS}
 
 
-CHAIN = _chain(CHAIN_NAMES)
-RING = _graph(CHAIN_NAMES, _ring(CHAIN_NAMES))
-FIXTURES = {**SMALL, "chain": CHAIN, "ring": RING}
-
-FOUR_EDGES = [(a, b) for a in FOUR for b in FOUR]
-
-
-def _four_vertex_graphs():
-    """Every directed graph on FOUR, self-loops included: one per 16-bit mask of `FOUR_EDGES`."""
-
-    for mask in range(1 << len(FOUR_EDGES)):
-        yield _graph(FOUR, [edge for i, edge in enumerate(FOUR_EDGES) if mask >> i & 1])
-
-
-def _seeded_graph(rng: random.Random) -> tuple[list[str], dict[str, set[str]]]:
-    """One seeded graph of 2 to 60 vertices in shuffled root order.
-
-    Each ordered pair is an edge with probability drawn from five
-    densities, and half the graphs are also closed into one ring, so a
-    component runs the whole length of the graph.
-    """
-
-    names = [f"v{i:02d}" for i in range(rng.randint(2, 60))]
-    density = rng.choice([0.05, 0.15, 0.3, 0.6, 0.95])
-    edges = [(a, b) for a in names for b in names if rng.random() < density]
-    if rng.random() < 0.5:
-        edges += _ring(names)
-    rng.shuffle(names)
-    return _graph(names, edges)
-
-
-def _flop(k: int, d: str) -> vn.Instance:
-    """Flip-flop `k`, its Q on `qk`, named as the extractor names instances: `<cell>_<y>_<x>`."""
-
-    return vn.Instance(f"ff_{k:02d}_0", FLOP, {"D": d, "Q": f"q{k:02d}", "CLK": "clk"})
-
-
-def _netlist(
-    top: str, instances: list[vn.Instance], inputs: list[str], outputs: list[str]
-) -> vn.Netlist:
-    return vn.Netlist(
+def _model(
+    top: str,
+    inputs: list[str],
+    outputs: list[str],
+    ffs: list[FlipFlop],
+    gates: list[Gate],
+    undriven: tuple[str, ...] = (),
+) -> SeqModel:
+    return SeqModel(
         top=top,
-        ports=[
-            vn.Port("clk", "input"),
-            *(vn.Port(p, "input") for p in inputs),
-            *(vn.Port(p, "output") for p in outputs),
-        ],
-        instances=instances,
+        inputs=inputs,
+        outputs=outputs,
+        ffs=ffs,
+        gates=gates,
+        clock_net="clk",
+        const_nets={"1'b0": 0, "1'b1": 1},
+        undriven_nets=list(undriven),
     )
 
 
-def _report_design() -> vn.Netlist:
-    """Nine flip-flops: two rings, a two-flop chain fed by an input, and a sink.
+def _g(inst: str, cell: str, in_nets: tuple[str, ...], out_nets: tuple[str | None, ...]) -> Gate:
+    return Gate(inst, TABLES[cell], in_nets, out_nets)
 
-    In instance order: a ring under ff_06_0, a ring under ff_00_0, the
-    chain, and a sink whose D is the AND of one flop from each ring.  The
-    ring listed first carries the later names, so the two equal-size
-    feedback groups are rendered out of label order.
-    """
 
-    return _netlist(
-        "report",
-        [_flop(6, "q08"), _flop(7, "q06"), _flop(8, "q07"), _flop(0, "q02"), _flop(1, "q00"),
-         _flop(2, "q01"), _flop(3, "d_in"), _flop(4, "q03"),
-         vn.Instance("u_and", AND2, {"A": "q00", "B": "q06", "X": "both"}), _flop(5, "both")],
-        ["d_in"],
-        ["q05", "both"],
+def _q(flop: str) -> str:
+    return f"{flop}_q"
+
+
+def _flop(name: str, d_net: str, cell: str = "dfrtp_2") -> FlipFlop:
+    """A flop on `clk`; `dfrtp_2` resets through `rst_n`, `dfstp_2` sets through `set_n`."""
+    async_pin = {"dfrtp_2": "RESET_B", "dfstp_2": "SET_B"}.get(cell)
+    return FlipFlop(
+        name=name,
+        cell=cell,
+        d_net=d_net,
+        q_net=_q(name),
+        clk_net="clk",
+        async_pin=async_pin,
+        async_net={"RESET_B": "rst_n", "SET_B": "set_n"}.get(async_pin),
+        async_value=1 if async_pin == "SET_B" else 0,
     )
 
 
-REPORT_DESIGN = _report_design()
-REPORT_COMPONENT_LINES = [
-    "  weakly-connected components: 2 (sizes [7, 2])",
-    "  strongly-connected components: 5 (size:count {1: 3, 3: 2})",
-    "    feedback group of 3: F06 F07 F08",
-    "    feedback group of 3: F00 F01 F02",
-]
+def _shift_register(tag: str, load: str) -> tuple[list[FlipFlop], list[Gate]]:
+    """Three stages `s{tag}0 -> s{tag}1 -> s{tag}2`; the head loads `load` through a hold mux."""
+    flops = [_flop(f"s{tag}{k}", f"s{tag}{k}_d") for k in range(3)]
+    gates = [
+        _g(f"u_xor_{tag}", "xor2", (_q(flops[0].name), load), (f"n_{tag}",)),
+        _g(f"u_mux_{tag}0", "mux2", (_q(flops[0].name), f"n_{tag}", "en"), (flops[0].d_net,)),
+        _g(f"u_mux_{tag}1", "mux2", (_q(flops[1].name), _q(flops[0].name), "en"), (flops[1].d_net,)),
+        _g(f"u_mux_{tag}2", "mux2", (_q(flops[2].name), _q(flops[1].name), "en"), (flops[2].d_net,)),
+    ]
+    return flops, gates
 
-LONG_CHAIN_DESIGN = _netlist(
-    "long_chain",
-    [_flop(0, "d_in"), *(_flop(k, f"q{k - 1:02d}") for k in range(1, CHAIN_FLOPS))],
-    ["d_in"],
-    [f"q{CHAIN_FLOPS - 1:02d}"],
+
+_A_FLOPS, _A_GATES = _shift_register("a", "A")
+_B_FLOPS, _B_GATES = _shift_register("b", "B")
+
+TWO_SHIFT_REGISTERS = _model(
+    "two_shift_registers",
+    ["clk", "A", "B", "en"],
+    ["S"],
+    [*_A_FLOPS, _flop("ca", "ca_d"), *_B_FLOPS, _flop("cb", "cb_d")],
+    [
+        *_A_GATES,
+        _g("u_ca", "nand3", (_q("sa0"), _q("sa1"), _q("sa2")), ("ca_d",)),
+        *_B_GATES,
+        _g("u_cb", "nand3", (_q("sb0"), _q("sb1"), _q("sb2")), ("cb_d",)),
+        _g("u_out", "or2", (_q("ca"), _q("cb")), ("S",)),
+    ],
+)
+
+EXPECTED_TWO_SHIFT_REGISTERS = StructureReport(
+    ff_cells=Counter({"dfrtp_2": 8}),
+    n_ffs=8,
+    n_gates=11,
+    clock_net="clk",
+    async_nets={"RESET_B": ["rst_n"]},
+    undriven_nets=[],
+    max_comb_depth=2,
+    preds={
+        "sa0": {"sa0"},
+        "sa1": {"sa1", "sa0"},
+        "sa2": {"sa2", "sa1"},
+        "ca": {"sa0", "sa1", "sa2"},
+        "sb0": {"sb0"},
+        "sb1": {"sb1", "sb0"},
+        "sb2": {"sb2", "sb1"},
+        "cb": {"sb0", "sb1", "sb2"},
+    },
+    succs={
+        "sa0": {"sa0", "sa1", "ca"},
+        "sa1": {"sa1", "sa2", "ca"},
+        "sa2": {"sa2", "ca"},
+        "ca": set(),
+        "sb0": {"sb0", "sb1", "cb"},
+        "sb1": {"sb1", "sb2", "cb"},
+        "sb2": {"sb2", "cb"},
+        "cb": set(),
+    },
+    input_driven={
+        "sa0": {"A", "en"},
+        "sa1": {"en"},
+        "sa2": {"en"},
+        "ca": set(),
+        "sb0": {"B", "en"},
+        "sb1": {"en"},
+        "sb2": {"en"},
+        "cb": set(),
+    },
+    weak_components=[["sa0", "sa1", "sa2", "ca"], ["sb0", "sb1", "sb2", "cb"]],
+    sccs=[["ca"], ["sa2"], ["sa1"], ["sa0"], ["cb"], ["sb2"], ["sb1"], ["sb0"]],
+    chains=[["sa0", "sa1", "sa2"], ["sb0", "sb1", "sb2"]],
+    sinks=[
+        ("ca", 3),
+        ("cb", 3),
+        ("sa1", 2),
+        ("sa2", 2),
+        ("sb1", 2),
+        ("sb2", 2),
+        ("sa0", 1),
+        ("sb0", 1),
+    ],
+    broadcast=[],
+    output_cones={"S": {"ca", "cb"}},
+)
+
+FEEDBACK_CLUSTER = _model(
+    "feedback_cluster",
+    ["clk", "rst_n", "A", "B", "C"],
+    ["r", _q("fa"), "z"],
+    [
+        _flop("fa", "fa_d"),
+        _flop("fb", "fb_d"),
+        _flop("fc", "fc_d"),
+        _flop("fd", "fd_d"),
+        _flop("fe", "n_a"),
+        _flop("fg", _q("fa")),
+    ],
+    [
+        _g("u_a", "buf", ("A",), ("n_a",)),
+        _g("u_p", "and2", ("n_a", "B"), ("p",)),
+        _g("u_q", "or2", ("n_a", "C"), ("q",)),
+        _g("u_r", "xor2", ("p", "q"), ("r",)),
+        _g("u_float", "buf", ("net_floating",), ("n_float",)),
+        _g("u_s", "nand2", (_q("fc"), "n_float"), ("s",)),
+        _g("u_fa", "and2", ("r", "s"), ("fa_d",)),
+        _g("u_fb", "and2", (_q("fa"), _q("fb")), ("fb_d",)),
+        _g("u_fc", "or2", (_q("fb"), "1'b1"), ("fc_d",)),
+        _g("u_fd", "or3", (_q("fb"), _q("fc"), _q("fe")), ("fd_d",)),
+        _g("u_z", "and2", (_q("fb"), _q("fc")), ("z",)),
+    ],
+    ("net_floating",),
+)
+
+EXPECTED_FEEDBACK_CLUSTER = StructureReport(
+    ff_cells=Counter({"dfrtp_2": 6}),
+    n_ffs=6,
+    n_gates=11,
+    clock_net="clk",
+    async_nets={"RESET_B": ["rst_n"]},
+    undriven_nets=["net_floating"],
+    max_comb_depth=4,
+    preds={
+        "fa": {"fc"},
+        "fb": {"fa", "fb"},
+        "fc": {"fb"},
+        "fd": {"fb", "fc", "fe"},
+        "fe": set(),
+        "fg": {"fa"},
+    },
+    succs={
+        "fa": {"fb", "fg"},
+        "fb": {"fb", "fc", "fd"},
+        "fc": {"fa", "fd"},
+        "fd": set(),
+        "fe": {"fd"},
+        "fg": set(),
+    },
+    input_driven={
+        "fa": {"A", "B", "C"},
+        "fb": set(),
+        "fc": set(),
+        "fd": set(),
+        "fe": {"A"},
+        "fg": set(),
+    },
+    weak_components=[["fa", "fb", "fc", "fd", "fe", "fg"]],
+    sccs=[["fa", "fb", "fc"], ["fd"], ["fg"], ["fe"]],
+    chains=[],
+    sinks=[("fd", 3), ("fb", 2), ("fa", 1), ("fc", 1), ("fg", 1), ("fe", 0)],
+    broadcast=[],
+    output_cones={"r": set(), "fa_q": {"fa"}, "z": {"fb", "fc"}},
+)
+
+BROADCAST_COUNTER = _model(
+    "broadcast_counter",
+    ["clk", "en"],
+    ["done"],
+    [
+        _flop("c0", "c0_d", "dfxtp_2"),
+        _flop("c1", "c1_d", "dfxtp_2"),
+        _flop("d0", "d0_d", "dfstp_2"),
+        _flop("d1", "d1_d", "dfstp_2"),
+        _flop("d2", "d2_d", "dfstp_2"),
+    ],
+    [
+        _g("u_c0", "inv", (_q("c0"),), ("c0_d",)),
+        _g("u_c1", "xor2", (_q("c0"), _q("c1")), ("c1_d",)),
+        _g("u_m0", "mux2", (_q("d0"), "1'b1", "en"), ("m0",)),
+        _g("u_d0", "and2", ("m0", _q("c0")), ("d0_d",)),
+        _g("u_m1", "mux2", (_q("d1"), _q("d0"), "en"), ("m1",)),
+        _g("u_d1", "and2", ("m1", _q("c0")), ("d1_d",)),
+        _g("u_m2", "mux2", (_q("d2"), _q("d1"), "en"), ("m2",)),
+        _g("u_d2", "and2", ("m2", _q("c0")), ("d2_d",)),
+        _g("u_done", "and2", (_q("d0"), _q("d2")), ("done",)),
+    ],
+)
+
+EXPECTED_BROADCAST_COUNTER = StructureReport(
+    ff_cells=Counter({"dfstp_2": 3, "dfxtp_2": 2}),
+    n_ffs=5,
+    n_gates=9,
+    clock_net="clk",
+    async_nets={"SET_B": ["set_n"]},
+    undriven_nets=[],
+    max_comb_depth=2,
+    preds={
+        "c0": {"c0"},
+        "c1": {"c0", "c1"},
+        "d0": {"c0", "d0"},
+        "d1": {"c0", "d0", "d1"},
+        "d2": {"c0", "d1", "d2"},
+    },
+    succs={
+        "c0": {"c0", "c1", "d0", "d1", "d2"},
+        "c1": {"c1"},
+        "d0": {"d0", "d1"},
+        "d1": {"d1", "d2"},
+        "d2": {"d2"},
+    },
+    input_driven={"c0": set(), "c1": set(), "d0": {"en"}, "d1": {"en"}, "d2": {"en"}},
+    weak_components=[["c0", "c1", "d0", "d1", "d2"]],
+    sccs=[["c1"], ["d2"], ["d1"], ["d0"], ["c0"]],
+    chains=[["d0", "d1", "d2"]],
+    sinks=[("d1", 3), ("d2", 3), ("c1", 2), ("d0", 2), ("c0", 1)],
+    broadcast=["c0"],
+    output_cones={"done": {"d0", "d2"}},
+)
+
+FIXTURES = (
+    ("two shift registers feed one output", TWO_SHIFT_REGISTERS, EXPECTED_TWO_SHIFT_REGISTERS),
+    ("a feedback cluster with a constant and an undriven net", FEEDBACK_CLUSTER, EXPECTED_FEEDBACK_CLUSTER),
+    ("a counter broadcast to a shift chain", BROADCAST_COUNTER, EXPECTED_BROADCAST_COUNTER),
 )
 
 
-def _component_lines(report_text: str) -> list[str]:
-    """The report's component section: both component counts and each feedback group."""
-
-    return [
-        line
-        for line in report_text.splitlines()
-        if line.lstrip().startswith(
-            ("weakly-connected components:", "strongly-connected components:", "feedback group of")
-        )
-    ]
-
-
-def _reference_report(model: seqmodel.SeqModel) -> structure.StructureReport:
-    """What `analyze` reports for `model`, with the component pass run by the
-    reference traversal."""
-
-    report = structure.analyze(model)
-    return dataclasses.replace(
-        report, sccs=_reference_sccs([ff.name for ff in model.ffs], report.succs)
+def _fan_in_roots(n: int) -> SeqModel:
+    """`n` flip-flops and `n` outputs, each on its own gate off one shared buffer."""
+    gates = [_g("u_common", "buf", ("A",), ("n_common",))]
+    for k in range(n):
+        gates.append(_g(f"u_d{k}", "and2", ("n_common", f"I{k}"), (f"d{k}",)))
+        gates.append(_g(f"u_o{k}", "or2", (_q(f"f{k}"), "n_common"), (f"O{k}",)))
+    return _model(
+        "fan_in_roots",
+        ["clk", "A", *[f"I{k}" for k in range(n)]],
+        [f"O{k}" for k in range(n)],
+        [_flop(f"f{k}", f"d{k}") for k in range(n)],
+        gates,
     )
 
 
-_builtin_sorted = sorted
+ROOTED = tuple((f"{n} flip-flops and {n} outputs", _fan_in_roots(n)) for n in (1, 2, 5, 12))
+ROOTLESS = (
+    ("gates but no flip-flop or output", _model("no_root", ["clk", "A"], [], [], [
+        _g("u_y", "inv", ("A",), ("y",)),
+    ])),
+    ("no gate at all", _model("no_gate", ["clk", "A"], [], [], [])),
+)
 
 
-class _WalkCounting(set):
-    """A successor set that counts its walks; `sorted()` walks one per call."""
+def _seeded_model(seed: int) -> SeqModel:
+    """A random model with the shape `build_model()` gives.
 
-    def __init__(self, items, tally: list[int]):
-        super().__init__(items)
-        self._tally = tally
-
-    def __iter__(self):
-        self._tally[0] += 1
-        return super().__iter__()
-
-
-class _StartCountingList(list):
-    """A sorted successor list that counts how many times iterating it is started."""
-
-    def __init__(self, items, tally: list[int]):
-        super().__init__(items)
-        self._tally = tally
-
-    def __iter__(self):
-        self._tally[0] += 1
-        return super().__iter__()
-
-
-def _run_counted(names: list[str], succs: dict[str, set[str]], sccs, module) -> tuple[int, int]:
-    """`(walks, starts)`: what `sccs` does to the graph's successor lists.
-
-    `sccs` runs on a copy of the graph whose successor sets count their
-    walks, with `module`'s `sorted` — the name `sccs` resolves it under —
-    replaced by one that hands each successor list back as a
-    `_StartCountingList`.  A walk is one sort of a successor list; a start
-    is one beginning of iteration over a sorted successor list, so a frame
-    that resumes its iterator adds none and one that reads its list again
-    from the first successor adds one per return.
+    Gates come in topological order and every net has one driver.  A gate
+    input is any primary input, flop output, constant, undriven net or
+    earlier gate output — half the time one of the three most recent, so
+    cones grow deep; a D pin or an output is any of those nets; a `split`
+    gate's second output is left unconnected half of the time.
     """
-
-    walks = [0]
-    starts = [0]
-    counting = {n: _WalkCounting(succs[n], walks) for n in names}
-
-    def sorting(items, **kwargs):
-        ordered = _builtin_sorted(items, **kwargs)
-        return _StartCountingList(ordered, starts) if isinstance(items, _WalkCounting) else ordered
-
-    with mock.patch.object(module, "sorted", sorting, create=True):
-        sccs(names, counting)
-    return walks[0], starts[0]
-
-
-class FixtureTest(unittest.TestCase):
-    """Check 1: each shape gives its exact ordered component lists, and the
-    reference's from every root order."""
-
-    def test_directed_shapes(self):
-        for label, (names, succs) in SMALL.items():
-            with self.subTest(graph=label):
-                self.assertEqual(structure._sccs(names, succs), EXPECTED[label])
-                self.assertEqual(_reference_sccs(names, succs), EXPECTED[label])
-
-    def test_chain_longer_than_the_recursion_limit(self):
-        self.assertGreater(LONG, sys.getrecursionlimit())
-        self.assertEqual(structure._sccs(*CHAIN), [[n] for n in reversed(CHAIN_NAMES)])
-
-    def test_ring_longer_than_the_recursion_limit(self):
-        self.assertEqual(structure._sccs(*RING), [sorted(CHAIN_NAMES)])
-
-    def test_reversed_and_shuffled_root_orders_agree_with_the_reference(self):
-        for label, (names, succs) in FIXTURES.items():
-            for order in ("reversed", "shuffled"):
-                with self.subTest(graph=label, order=order):
-                    ordered = (
-                        list(reversed(names))
-                        if order == "reversed"
-                        else random.Random(7).sample(names, len(names))
-                    )
-                    self.assertEqual(
-                        structure._sccs(ordered, succs), _reference_sccs(ordered, succs)
-                    )
-
-
-class ExhaustiveGraphsTest(unittest.TestCase):
-    """Check 2, four vertices: every directed graph gives the reference's ordered lists."""
-
-    def test_all_65536_graphs_agree_with_the_reference(self):
-        for mask, (names, succs) in enumerate(_four_vertex_graphs()):
-            self.assertEqual(
-                structure._sccs(names, succs), _reference_sccs(names, succs), f"mask {mask:#06x}"
-            )
-
-    def test_corpus_reaches_each_kind(self):
-        kinds = _count_kinds(_four_vertex_graphs())
-        for kind, least in (
-            ("multi-node component", 50_000),
-            ("self-loop", 60_000),
-            ("one component", 25_000),
-            ("equal size out of alphabetical order", 10_000),
-        ):
-            self.assertGreaterEqual(kinds[kind], least, kind)
-
-
-class SeededGraphsTest(unittest.TestCase):
-    """Check 2, seeded: shuffled root order on larger graphs gives the reference's ordered lists."""
-
-    def test_every_graph_agrees_with_the_reference(self):
-        for seed in range(CORPUS_SEEDS):
-            names, succs = _seeded_graph(random.Random(seed))
-            self.assertEqual(
-                structure._sccs(names, succs), _reference_sccs(names, succs), f"seed {seed}"
-            )
-
-    def test_corpus_reaches_each_kind(self):
-        kinds = _count_kinds(_seeded_graph(random.Random(seed)) for seed in range(CORPUS_SEEDS))
-        for kind, least in (
-            ("multi-node component", 250),
-            ("self-loop", 250),
-            ("one component", 200),
-            ("equal size out of alphabetical order", 40),
-        ):
-            self.assertGreaterEqual(kinds[kind], least, kind)
-
-
-def _count_kinds(graphs) -> dict[str, int]:
-    """How many of the graphs reach each shape the corpus is there to cover."""
-
-    kinds: dict[str, int] = dict.fromkeys(
-        (
-            "multi-node component",
-            "self-loop",
-            "one component",
-            "equal size out of alphabetical order",
-        ),
-        0,
-    )
-    for names, succs in graphs:
-        result = _reference_sccs(names, succs)
-        kinds["multi-node component"] += int(any(len(comp) > 1 for comp in result))
-        kinds["self-loop"] += int(any(n in succs[n] for n in names))
-        kinds["one component"] += int(len(result) == 1)
-        kinds["equal size out of alphabetical order"] += int(
-            any(
-                len(result[k]) == len(result[k + 1]) and result[k][0] > result[k + 1][0]
-                for k in range(len(result) - 1)
-            )
+    rng = random.Random(seed)
+    inputs = ["clk", *[f"i{k}" for k in range(rng.randrange(1, 6))]]
+    undriven = tuple(f"u{k}" for k in range(rng.randrange(3)))
+    n_ffs = rng.randrange(9)
+    nets: list[str] = [*inputs[1:], *(_q(f"f{k}") for k in range(n_ffs)), *CONSTANTS, *undriven]
+    gates: list[Gate] = []
+    for k in range(rng.randrange(26)):
+        cell, n_inputs, n_outputs = rng.choice(CELL_KINDS)
+        out_nets: list[str | None] = []
+        for j in range(n_outputs):
+            if j == 1 and rng.random() < 0.5:
+                out_nets.append(None)
+            else:
+                out_nets.append(f"n{k}_{j}")
+        in_nets = tuple(
+            rng.choice(nets[-3:] if rng.random() < 0.5 else nets) for _ in range(n_inputs)
         )
+        gates.append(Gate(f"g{k}", TABLES[cell], in_nets, tuple(out_nets)))
+        nets.extend(net for net in out_nets if net is not None)
+    ffs = [_flop(f"f{k}", rng.choice(nets), rng.choice(FLOP_CELLS)) for k in range(n_ffs)]
+    outputs = [rng.choice(nets) for _ in range(rng.randrange(1, 6))]
+    return _model(f"seed_{seed}", inputs, outputs, ffs, gates, undriven)
+
+
+def _kinds(model: SeqModel, report: StructureReport) -> set[str]:
+    """Name each kind of cone and state graph a model and its report contain."""
+    gate_inputs = {net for gate in model.gates for net in gate.in_nets}
+    cones = [
+        *(report.preds[n] | report.input_driven[n] for n in report.preds),
+        *report.output_cones.values(),
+    ]
+    kinds: set[str] = set()
+    if not model.ffs:
+        kinds.add("no flip-flop")
+    if not model.gates:
+        kinds.add("no gate")
+    if gate_inputs.intersection(CONSTANTS):
+        kinds.add("constant read")
+    if gate_inputs.intersection(model.undriven_nets):
+        kinds.add("undriven net read")
+    if any(out is None for gate in model.gates for out in gate.out_nets):
+        kinds.add("unconnected output pin")
+    if len(report.async_nets) == 2:
+        kinds.add("reset and set")
+    if any(len(scc) >= 2 for scc in report.sccs):
+        kinds.add("feedback group")
+    if report.broadcast:
+        kinds.add("broadcast flop")
+    if report.chains:
+        kinds.add("shift chain")
+    if report.decomposes:
+        kinds.add("independent clusters")
+    if any(a < b for earlier, a in enumerate(cones) for b in cones[earlier + 1:]):
+        kinds.add("cone inside a later cone")
+    if report.max_comb_depth >= 8:
+        kinds.add("deep logic")
     return kinds
 
 
-class ReportTest(unittest.TestCase):
-    """Check 3, the report: `analyze` + `format_report` render the same section either way."""
+class CountingGates(list):
+    """A gate list that counts every full iteration over itself."""
 
-    def _analyze_as_the_reference(self, model: seqmodel.SeqModel) -> structure.StructureReport:
-        """`analyze(model)`, after asserting its full report text is the reference's."""
+    def __init__(self, items):
+        super().__init__(items)
+        self.iterations = 0
 
-        report = structure.analyze(model)
-        expected = structure.format_report(_reference_report(model))
-        self.assertEqual(structure.format_report(report), expected)
-        return report
-
-    def test_two_rings_render_the_component_section(self):
-        model = seqmodel.build_model(REPORT_DESIGN, TABLES)
-        report = self._analyze_as_the_reference(model)
-        labeled = structure.format_report(report, short_names=run_solve._short_names(model))
-        self.assertEqual(_component_lines(labeled), REPORT_COMPONENT_LINES)
-
-    def test_long_chain_renders_through_analyze(self):
-        model = seqmodel.build_model(LONG_CHAIN_DESIGN, TABLES)
-        self.assertGreater(len(model.ffs), sys.getrecursionlimit())
-        report = self._analyze_as_the_reference(model)
-        self.assertEqual(report.sccs, [[ff.name] for ff in reversed(model.ffs)])
+    def __iter__(self):
+        self.iterations += 1
+        return super().__iter__()
 
 
-class RunSolveStructureTest(unittest.TestCase):
-    """Check 3, the CLI: `run_solve --structure` prints the same section from the real `main()`."""
-
-    def test_structure_section_matches_the_reference(self):
-        model = seqmodel.build_model(REPORT_DESIGN, TABLES)
-        design = SimpleNamespace(
-            pdk=SimpleNamespace(describe=lambda: "fake PDK (selftest_structure)"),
-            netlist=SimpleNamespace(top=REPORT_DESIGN.top),
-            tables={},
-            model=model,
-        )
-        scenario = SimpleNamespace(cycles=1, goal_cycle=0, free_cycles=lambda port: [0])
-        solution = SimpleNamespace(
-            bits=lambda port, cycles: [0] * len(cycles), inputs=[{"A": 0}],
-        )
-        solve_report = SimpleNamespace(
-            stats={"vars": 0, "clauses_total": 0},
-            solver="fake-solver",
-            seconds_total=0.0,
-            unsat=False,
-            solutions=[solution],
-            exhausted=True,
-        )
-        with contextlib.ExitStack() as stack:
-            tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix="structure-selftest-"))
-            stack.enter_context(mock.patch.dict(sys.modules, {"pysat": ModuleType("pysat")}))
-            for name, fake in (
-                ("load_design_for_cli", mock.Mock(return_value=(design, ["A"]))),
-                ("windowed_scenario", mock.Mock(return_value=scenario)),
-                ("enumerate_solutions", mock.Mock(return_value=solve_report)),
-            ):
-                stack.enter_context(mock.patch.object(run_solve, name, fake))
-            stdout = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            rc = run_solve.main(
-                ["--netlist", str(Path(tmp) / "synthetic.v"), "--structure", "--work-dir", tmp]
-            )
-        self.assertEqual(rc, 0)
-        self.assertIn("== structural analysis ==", stdout.getvalue())
-        self.assertEqual(_component_lines(stdout.getvalue()), REPORT_COMPONENT_LINES)
+def _analyze_counting(model: SeqModel) -> int:
+    """`analyze()` on `model`; returns how many times it iterated over the gate list."""
+    counting = CountingGates(model.gates)
+    structure.analyze(dataclasses.replace(model, gates=counting))
+    return counting.iterations
 
 
-class SuccessorWalkTest(unittest.TestCase):
-    """Check 4: each successor list is sorted once and iterated from one iterator."""
+def _reference_counting(model: SeqModel) -> int:
+    """The same count for the reference, the pre-#299 shape."""
+    counting = CountingGates(model.gates)
+    _reference_report(dataclasses.replace(model, gates=counting))
+    return counting.iterations
 
-    def test_chain_sorts_each_list_once_and_starts_it_once(self):
-        self.assertEqual(_run_counted(*CHAIN, structure._sccs, structure), (LONG, LONG))
 
-    def test_every_fixture_sorts_and_starts_each_list_once(self):
-        for label, (names, succs) in FIXTURES.items():
-            with self.subTest(graph=label):
-                self.assertEqual(
-                    _run_counted(names, succs, structure._sccs, structure), (len(names), len(names))
+def _reference_cone(model: SeqModel, net: str, q_owner: dict[str, str]) -> tuple[set[str], set[str]]:
+    """The pre-#299 `_cone()`, verbatim: rebuild both lookups, then walk."""
+    producer: dict[str, tuple] = {}
+    for gate in model.gates:
+        for out in gate.out_nets:
+            if out is not None:
+                producer[out] = gate
+    inputs = set(model.inputs)
+    ff_srcs: set[str] = set()
+    pi_srcs: set[str] = set()
+    seen: set[str] = set()
+    stack = [net]
+    while stack:
+        n = stack.pop()
+        if n in seen:
+            continue
+        seen.add(n)
+        if n in q_owner:
+            ff_srcs.add(q_owner[n])
+            continue
+        if n in inputs:
+            pi_srcs.add(n)
+            continue
+        gate = producer.get(n)
+        if gate is None:
+            continue  # constant or undriven
+        stack.extend(gate.in_nets)
+    return ff_srcs, pi_srcs
+
+
+def _reference_report(model: SeqModel) -> StructureReport:
+    """The report as `analyze()` wrote it before #299 — kept verbatim.
+
+    The depth walk and the per-cone rebuilds are the old code; the graph
+    helpers it calls are the module's own, which #299 did not touch.
+    """
+    q_owner = model.q_nets()
+    async_nets: dict[str, list[str]] = {}
+    for ff in model.ffs:
+        if ff.async_pin:
+            async_nets.setdefault(ff.async_pin, [])
+            if ff.async_net not in async_nets[ff.async_pin]:
+                async_nets[ff.async_pin].append(ff.async_net)
+
+    depth: dict[str, int] = {n: 0 for n in model.inputs}
+    for ff in model.ffs:
+        depth[ff.q_net] = 0
+    for n in ["1'b0", "1'b1", *model.undriven_nets]:
+        depth[n] = 0
+    max_depth = 0
+    for gate in model.gates:
+        d = 1 + max([depth.get(n, 0) for n in gate.in_nets], default=0)
+        for out in gate.out_nets:
+            if out is not None:
+                depth[out] = d
+        max_depth = max(max_depth, d)
+
+    report = StructureReport(
+        ff_cells=Counter(ff.cell for ff in model.ffs),
+        n_ffs=len(model.ffs),
+        n_gates=len(model.gates),
+        clock_net=model.clock_net,
+        async_nets=async_nets,
+        undriven_nets=list(model.undriven_nets),
+        max_comb_depth=max_depth,
+    )
+
+    names = [ff.name for ff in model.ffs]
+    report.preds = {n: set() for n in names}
+    report.succs = {n: set() for n in names}
+    for ff in model.ffs:
+        srcs, pis = _reference_cone(model, ff.d_net, q_owner)
+        report.preds[ff.name] = srcs
+        report.input_driven[ff.name] = pis
+        for s in srcs:
+            report.succs[s].add(ff.name)
+
+    report.output_cones = {
+        name: _reference_cone(model, name, q_owner)[0] for name in model.outputs
+    }
+
+    report.weak_components = structure._weak_components(names, report.preds, report.succs)
+    report.sccs = structure._sccs(names, report.succs)
+    threshold = max(4, len(names) // 4)
+    report.broadcast = sorted(n for n in names if len(report.succs[n]) >= threshold)
+    report.chains = structure._shift_chains(names, report.preds, set(report.broadcast))
+    report.sinks = sorted(
+        ((n, len(report.preds[n])) for n in names), key=lambda p: -p[1]
+    )
+    return report
+
+
+class ReportFixtureTest(unittest.TestCase):
+    """Check 1: each fixture builds to the expected report, field for field."""
+
+    def test_every_fixture_builds_the_expected_report(self):
+        for label, model, expected in FIXTURES:
+            with self.subTest(fixture=label):
+                self.assertEqual(structure.analyze(model), expected)
+                self.assertEqual(_reference_report(model), expected)
+
+
+class SeededReportTest(unittest.TestCase):
+    """Check 2: the seeded corpus gives the reference's report, and reaches each kind."""
+
+    def test_every_model_has_gates_in_topological_order(self):
+        for seed in range(CORPUS_SEEDS):
+            model = _seeded_model(seed)
+            available = set(model.inputs)
+            available.update(model.q_nets(), model.const_nets, model.undriven_nets)
+            for gate in model.gates:
+                unavailable = set(gate.in_nets) - available
+                self.assertFalse(
+                    unavailable,
+                    f"seed {seed}, {gate.inst}: reads unavailable nets {sorted(unavailable)}",
                 )
+                available.update(net for net in gate.out_nets if net is not None)
+
+    def test_every_model_agrees_with_the_reference(self):
+        for seed in range(CORPUS_SEEDS):
+            model = _seeded_model(seed)
+            self.assertEqual(structure.analyze(model), _reference_report(model), f"seed {seed}")
+
+    def test_corpus_reaches_each_kind(self):
+        kinds: Counter[str] = Counter()
+        for seed in range(CORPUS_SEEDS):
+            model = _seeded_model(seed)
+            kinds.update(_kinds(model, structure.analyze(model)))
+        for kind, least in (
+            ("no flip-flop", 50),
+            ("no gate", 25),
+            ("constant read", 500),
+            ("undriven net read", 500),
+            ("unconnected output pin", 250),
+            ("reset and set", 250),
+            ("feedback group", 100),
+            ("broadcast flop", 50),
+            ("shift chain", 100),
+            ("independent clusters", 500),
+            ("cone inside a later cone", 500),
+            ("deep logic", 100),
+        ):
+            self.assertGreaterEqual(kinds[kind], least, kind)
 
 
-class SuccessorWalkControlTest(unittest.TestCase):
-    """Check 5: the counters see the reference's sort on every return to a
-    frame — the pre-#300 shape."""
+class GateListIterationTest(unittest.TestCase):
+    """Check 3: one depth-and-index pass over the gate list, whatever the fan-in roots."""
 
-    def test_reference_sorts_each_list_twice_and_starts_none(self):
-        for label, graph in (("chain", CHAIN), ("ring", RING)):
-            with self.subTest(graph=label):
-                self.assertEqual(
-                    _run_counted(*graph, _reference_sccs, sys.modules[__name__]), (2 * LONG - 1, 0)
-                )
+    def test_one_pass_for_the_fixtures(self):
+        for label, model, _expected in FIXTURES:
+            with self.subTest(fixture=label):
+                self.assertEqual(_analyze_counting(model), 1)
+
+    def test_one_pass_however_many_fan_in_roots(self):
+        for label, model in ROOTED:
+            with self.subTest(roots=label):
+                self.assertEqual(_analyze_counting(model), 1)
+
+    def test_one_pass_with_no_root_or_no_gate(self):
+        for label, model in ROOTLESS:
+            with self.subTest(model=label):
+                self.assertEqual(_analyze_counting(model), 1)
+
+    def test_one_pass_for_every_seeded_model(self):
+        for seed in range(CORPUS_SEEDS):
+            self.assertEqual(_analyze_counting(_seeded_model(seed)), 1, f"seed {seed}")
+
+
+class GateListIterationControlTest(unittest.TestCase):
+    """Check 4: the counter sees the reference's per-cone pass — the pre-#299 shape."""
+
+    def test_reference_passes_once_per_fan_in_root_plus_the_depth_pass(self):
+        for label, model, _expected in FIXTURES:
+            with self.subTest(fixture=label):
+                roots = len(model.ffs) + len(model.outputs)
+                self.assertEqual(_reference_counting(model), 1 + roots)
+        for label, model in ROOTED:
+            with self.subTest(roots=label):
+                self.assertEqual(_reference_counting(model), 1 + 2 * len(model.ffs))
 
 
 def main() -> int:
-    print("== tools/sim structure self-test: ordered components, one sort per successor list ==")
+    print("== tools/sim structure self-test: structural report + one pass over the gate list ==")
     suite = unittest.TestLoader().loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     passed = result.wasSuccessful()

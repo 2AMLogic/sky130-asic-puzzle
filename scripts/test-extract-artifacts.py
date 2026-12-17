@@ -30,6 +30,9 @@ class ExtractArtifactsTest(unittest.TestCase):
                 "test_spurious_supply_short_is_hard_error",
                 "test_gather_regions_resolves_layer_indices_once",
                 "test_placements_classified_once",
+                "test_contacted_internal_pads",
+                "test_joined_pad_labels",
+                "test_met1_pin_to_poly",
                 "test_cli_open_failures",
             )
         }
@@ -41,6 +44,10 @@ class ExtractArtifactsTest(unittest.TestCase):
             "WARMUP_NETLIST": str(EVIDENCE / "warmup-extracted.v"),
             "_run": self.replay,
             **self.layout_independent_checks,
+            # The Run 5 pad-join checks read puzzle.gds and extract again in
+            # process, past the boundary replayed here, so they need the layout
+            # this stand-in is not.
+            "test_pad_join_on_layout": lambda doc: None,
         }))
 
     def replay(self, cmd):

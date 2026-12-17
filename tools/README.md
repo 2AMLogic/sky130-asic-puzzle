@@ -207,10 +207,26 @@ mechanisms a purely pin-and-via model misses:
    `li1` geometry touching the pin directly. `gds_extract._gather_regions`
    therefore includes **every** placed instance's own drawn shapes (standard
    cells and fill cells too, not only `VIA_*`) in the global conductor pool.
+3. **A pin can offer a landing site that neither a marker nor a label
+   announces.** `sky130_fd_sc_hd__a31oi_2` has a second `li1` pad on its `A1`
+   gate poly, reached from the labelled pad through a `licon` (66/44) onto one
+   `poly` (66/20) strap and back, and `puzzle.gds` lands a route on it
+   (`evidence/klt-extract.md`, Run 5). `gds_extract._add_contacted_pads`
+   extends each signal pin with the `li1` pads that cell-internal poly
+   contacts to it. It follows poly pad to pad but never enters an `li1`
+   island another pin anchors: an island a signal pin's marker sits on, or
+   one reached from a supply pin's marker through the cell's own via cuts.
+   That exclusion is what keeps the rule off `sky130_fd_sc_hd__conb_1`, which
+   ties `HI` to the `VPWR` rail and `LO` to `VGND` through a poly strap — one
+   conductor at the device level, two pins at the cell level. Poly and licon
+   in the global conductor pool instead extract `puzzle.gds` to 728 nets, the
+   `HI` and `LO` nets of all six `conb_1` instances absorbed into the rails
+   (Run 6).
 
-Both were found by running the extractor and chasing its first false
+The first two were found by running the extractor and chasing its first false
 "unconnected pin" down to real GDS geometry, not by inspection — see
-`evidence/extraction-notes.md` for the full trace of both.
+`evidence/extraction-notes.md` for the full trace of both. The third was
+found by the two extractors disagreeing on one net.
 
 ### Supply pins (VPWR/VGND/VPB/VNB)
 
@@ -282,6 +298,13 @@ not counted as a pass. CI installs only the `klayout` wheel, so it skips this
 step. Recorded runs, including the puzzle cross-check against
 `evidence/puzzle-extracted.v`, are in `evidence/klt-extract.md`.
 
+`scripts/puzzle-regression.sh` runs the same conversion against
+`evidence/puzzle-extracted.v`. On `puzzle.gds` the two extractors agree only
+from the first `klt` release that joins routed pads of one abstracted pin
+through the cell, 0.10.0, because the reference accounts for those pads too
+(`_add_contacted_pads`): CI's `klayout-tools` pin and the golden move
+together (`evidence/klt-extract.md`, Run 6).
+
 ## `tools/vcd` — minimal VCD reader/writer
 
 `tools/vcd/reader.py` / `tools/vcd/writer.py` parse and emit the subset of
@@ -321,18 +344,19 @@ Verilator, and is sufficient for this repo's 92-flop scale.
 | `tools/sim/seqmodel.py` | cycle-level Boolean model of a netlist: flops + topologically ordered gates (stage 7) |
 | `tools/sim/selftest_seqmodel.py` | self-tests `seqmodel.py`'s clock-path checks on six inline netlists (a direct and a buffered clock build the expected model; an undriven clock net, an inverter and a clock cycle raise their exact `ModelError`; a design with no flip-flop builds with no clock walk), counts instance-list scans in `build_model()` to pin the one clock-path index shared by every flip-flop (issue #245: two scans with flip-flops, one without, plus a control that patches the per-flip-flop rebuild back in), and checks that a gate with an input pin left unconnected raises a `ModelError` naming the instance, the cell and the pin rather than a raw `KeyError` (issue #254); needs no PDK, `iverilog`, `python-sat` or `puzzle/` file |
 | `tools/sim/structure.py` | flip-flop-level structural analysis: does the state decompose? (stage 7) |
-| `tools/sim/selftest_structure.py` | self-tests `structure.py`'s `_sccs` on in-memory graphs and inline netlists: directed fixtures pin the ordered component lists (a cycle, a self-loop, two disconnected components of equal size listed in traversal order rather than alphabetical, a hub whose sorted successors decide which cycle is listed first, and a 1,500-node chain and ring, both longer than the recursion limit), all 65,536 directed graphs on four vertices plus 300 seeded graphs in shuffled root order agree with the traversal that sorted again on every return to a frame (kept verbatim as the reference), `analyze` + `format_report` and the real `run_solve --structure` (solver collaborators mocked) render the reference's component section, and successor-list counts pin one sort and one iterator per frame (issue #300: 1,500 and 1,500 on the chain, where the reference sorts 2,999 and iterates none, with a control on the reference); needs no PDK, `iverilog`, `python-sat` or `puzzle/` file |
+| `tools/sim/selftest_structure.py` | self-tests `structure.py`'s `analyze()` on three models built in memory (two shift registers with hold stages, a cluster with feedback and a counter broadcast to a shift chain build the expected `StructureReport`, field for field), checks 1,000 seeded models against the report as the pre-#299 code wrote it — every cone rebuilding the gate-output index and the primary-input set — and counts gate-list iterations to pin the one depth-and-index pass, with a control on that per-cone reference (issue #299); needs no PDK, `iverilog`, `python-sat` or `puzzle/` file |
+| `tools/sim/selftest_sccs.py` | checks the order of strongly connected components against the previous traversal on directed fixtures, all 65,536 four-vertex graphs, and 300 seeded graphs. Exercises the structural report and verifies one sort and one iterator per DFS frame (issue #300). Runs without a PDK, `iverilog`, `python-sat` or fetched files |
 | `tools/sim/bmc.py` | bounded model checking — CNF unrolling + SAT (stage 7) |
 | `tools/sim/solve.py` | the model → structure → solve → verify-by-simulation pipeline (stage 7) |
 | `tools/sim/run_solve.py` | CLI for that pipeline |
 | `tools/sim/selftest_solve.py` | known-answer self-test of the whole solver stack against the warm-up |
 
 Which of these run in CI: `scripts/sim-selftests.sh` (issue #108) gates
-`selftest_pdk`, `selftest_seqmodel`, `selftest_tracediff`,
-`selftest_testbench`, `selftest_structure`, `selftest_answer`,
-`selftest_portmap`, `selftest_celltable` (gated in by issue #122),
-`selftest_replay` and `selftest_solve` (gated in by issue #118), plus
-the directed `run_warmup_directed` run — the shift-load
+`selftest_pdk`, `selftest_seqmodel`, `selftest_structure`,
+`selftest_sccs`, `selftest_tracediff`, `selftest_testbench`,
+`selftest_answer`, `selftest_portmap`, `selftest_celltable` (gated in by issue #122),
+`selftest_replay` and `selftest_solve` (gated in by issue #118), plus the
+directed `run_warmup_directed` run — the shift-load
 protocol's semantic gate, whose cases carry `expected_s` from `A + B == 496`
 (`selftest_replay` alone cannot catch a protocol mutation: it records and
 replays against the same netlist, so both sides move together). CI runs the
@@ -485,23 +509,6 @@ fetched file required):
 python3 -m tools.sim.selftest_testbench
 ```
 
-Structural-report self-test (in-memory graphs pin the ordered component
-lists `_sccs` returns — a cycle, a self-loop, two disconnected components
-of equal size listed in traversal order rather than alphabetical, a hub
-whose sorted successors decide which cycle is listed first, and a
-1,500-node chain and ring, both longer than the recursion limit — check all
-65,536 directed graphs on four vertices plus 300 seeded graphs in shuffled
-root order against the traversal that sorted again on every return to a
-frame, kept verbatim as the reference, render the reference's component
-section through `analyze`, `format_report` and the real `run_solve
---structure`, and count successor-list walks and iteration starts to pin
-one sort and one iterator per frame, with a control on the reference; no
-PDK, `iverilog`, `python-sat` or fetched file required):
-
-```sh
-python3 -m tools.sim.selftest_structure
-```
-
 Multi-bit port-map self-test (exercises the per-bit-port `port_map`
 connection logic — including a reversed-bit-order negative control and a
 corrupted-recording detection check — against a synthetic DUT, no GDS or
@@ -553,6 +560,28 @@ instance, the cell and the pin, not a raw `KeyError`, issue #254. No PDK,
 
 ```sh
 python3 -m tools.sim.selftest_seqmodel
+```
+
+Structural-report self-test (three models built in memory pin the
+`StructureReport` that two shift registers, a feedback cluster and a
+broadcast counter build, field for field; 1,000 seeded models give the report
+the pre-#299 code wrote, with every cone rebuilding the gate-output index and
+the primary-input set, and a gate-list iteration count pins the one
+depth-and-index pass — with a control on that per-cone reference; no PDK,
+`iverilog`, `python-sat` or fetched file required):
+
+```sh
+python3 -m tools.sim.selftest_structure
+```
+
+Strongly connected component self-test. The suite checks component ordering,
+deep chains and rings, and the report from `run_solve --structure` with
+solver collaborators mocked. It also counts successor-list sorts and
+iterator starts. It runs without a PDK, `iverilog`, `python-sat` or fetched
+files.
+
+```sh
+python3 -m tools.sim.selftest_sccs
 ```
 
 All of the above except `selftest_cli` run in CI via

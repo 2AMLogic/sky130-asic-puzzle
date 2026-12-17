@@ -16,6 +16,14 @@
 #                               and invalid clocks, and the instance-list
 #                               scan count that pins the one shared
 #                               clock-path index)
+#   tools.sim.selftest_structure — always (models built in memory; issue
+#                               #299: the structural report's fields
+#                               against the per-cone code it replaced, and
+#                               the gate-list pass count that pins the one
+#                               shared gate-output index)
+#   tools.sim.selftest_sccs   — always (in-memory graphs and inline
+#                               netlists; issue #300: ordered SCCs and
+#                               one sort and one iterator per DFS frame)
 #   tools.sim.selftest_tracediff — always (in-memory VCD documents; issue
 #                               #252: the replay trace diff's held-value
 #                               rules against the comparator that read each
@@ -26,13 +34,6 @@
 #                               against the generator that read one
 #                               history per input, and the change-list
 #                               pass count that pins the one pass)
-#   tools.sim.selftest_structure — always (in-memory graphs and inline
-#                               netlists; issue #300: the structural
-#                               report's ordered component lists against
-#                               the traversal that sorted again on every
-#                               return to a frame, and the successor-list
-#                               counts that pin one sort and one iterator
-#                               per frame)
 #   tools.sim.selftest_icarus   — iverilog (issue #178: the wrapper's
 #                               compiled/ran semantics, exercised with tiny
 #                               PDK-free testbenches — clean, compile-error,
@@ -140,11 +141,13 @@ run_py "tools.sim.selftest_pdk" tools.sim.selftest_pdk
 
 run_py "tools.sim.selftest_seqmodel" tools.sim.selftest_seqmodel
 
+run_py "tools.sim.selftest_structure" tools.sim.selftest_structure
+
+run_py "tools.sim.selftest_sccs" tools.sim.selftest_sccs
+
 run_py "tools.sim.selftest_tracediff" tools.sim.selftest_tracediff
 
 run_py "tools.sim.selftest_testbench" tools.sim.selftest_testbench
-
-run_py "tools.sim.selftest_structure" tools.sim.selftest_structure
 
 # 2. Icarus wrapper semantics self-test — clean / compile-error /
 #    fatal-after-pass against tiny hand-written testbenches, and the same

@@ -17,10 +17,10 @@
     "run": "Run 2, evidence/warmup-klt-lvs.md"
   },
   "confirmed_on": {
-    "date": "2026-11-20",
-    "klt": "0.9.3.dev2572+g75c6350d487d",
-    "klayout": "0.30.12",
-    "note": "identical verdicts and category counts; see the pinned-expectation section of evidence/warmup-klt-lvs.md"
+    "date": "2026-12-17",
+    "klt": "0.10.0",
+    "klayout": "0.30.13",
+    "note": "the committed envelopes are recorded on this build, the CI pin; identical verdicts and category counts; see Run 4, evidence/warmup-klt-lvs.md"
   },
   "upstream": {
     "issue": "2AMLogic/klayout-tools#5632",
