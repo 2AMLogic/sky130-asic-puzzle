@@ -93,7 +93,10 @@ Eleven families of check:
   controls must not join: the pad's licon removed, the route's mcon onto the
   pad removed, and the pad tied to a supply rail through poly (the `conb_1`
   tie, where poly links two pins the cell declares apart). A pad that poly
-  leads to from two pins must raise `ExtractionError` naming both.
+  leads to from two pins must raise `ExtractionError` naming both. With the
+  pad's licon removed no poly conductor contacts two pads, and expanding the
+  pins must read no via-cut layer; the other three variants must still read
+  every one (issue #323).
 * **Real-file smoke test** -- `tools/extract` against
   `puzzle/warmup/04_final.gds`, checked against `puzzle/warmup/01_netlist.v`
   via `tools/compare` (must report EQUIVALENT, matched fill-by-count), plus
@@ -471,14 +474,17 @@ def _pad_route_nets(netlist, top) -> tuple[str, str, str]:
 class _CountingLayout:
     """Stands in for the `db.Layout` argument of a function under test:
     delegates everything to the real layout except `layer`, which it counts,
-    so a test can assert how many layer-index lookups the function made."""
+    so a test can assert how many layer-index lookups the function made, and
+    which `(layer, datatype)` pairs they named."""
 
     def __init__(self, layout):
         self._layout = layout
         self.layer_calls = 0
+        self.layers_read: list[tuple] = []
 
     def layer(self, *args):
         self.layer_calls += 1
+        self.layers_read.append(args)
         return self._layout.layer(*args)
 
     def __getattr__(self, name):
@@ -917,6 +923,73 @@ def test_contacted_internal_pads() -> None:
         check(label, False, "no exception raised")
 
 
+def _expand_pad_cell_pins(**variant) -> tuple[list[int], str]:
+    """Expand the pins of the pad cell built with `variant` through a
+    `_CountingLayout`: the via-cut layers the expansion read, and the
+    `ExtractionError` it raised, if any."""
+    import gds_extract as ge
+    import gds_pins
+
+    layout = db.Layout()
+    layout.dbu = 0.001
+    _synthpad_cell(layout, **variant)
+    cell = layout.cell(PAD_CELL_NAME)
+    counting = _CountingLayout(layout)
+    raw = gds_pins.resolve_cell_pin_shapes(layout, cell)
+    error = ""
+    try:
+        ge._expand_pin_shapes(counting, cell, raw)
+    except ge.ExtractionError as exc:
+        error = str(exc)
+    read = [
+        layer
+        for layer, datatype in counting.layers_read
+        if datatype == 44 and layer in ge.VIA_LAYERS
+    ]
+    return read, error
+
+
+def test_contacted_pads_skip_single_pad_poly() -> None:
+    """`gds_extract._add_contacted_pads` reads no via-cut layer of a cell
+    whose every poly conductor contacts at most one `li1` pad (issue #323).
+
+    The pass follows poly from a pin's own pads to pads it may land on, and
+    reads the via cuts only to keep those off an island another pin anchors.
+    A conductor touching one island links it to itself, and the walk starts
+    with the pin's own islands marked seen: it can append nothing and raise
+    nothing, so the pass returns before the via walk. The missing-contact
+    control is that cell. The strap of the plain, the supply-tied and the
+    two-pin variants contacts two or three pads, and each must still read
+    every via-cut layer: the walk is what keeps the tied pad off the rail,
+    and the two-pin pad must still be reported.
+    """
+    import gds_extract as ge
+
+    every = sorted(ge.VIA_LAYERS)
+    for variant, label, expected, reported in (
+        ({"pad_licon": False}, "pads: a strap contacting one pad reads no via-cut layer", [], ""),
+        ({}, "pads: a strap contacting two pads still reads every via-cut layer", every, ""),
+        (
+            {"tied": True},
+            "pads: a pad tied to a supply rail still reads every via-cut layer",
+            every,
+            "",
+        ),
+        (
+            {"shared": True},
+            "pads: a strap contacting two pins still reads every via-cut layer and reports the pad",
+            every,
+            "pins 'A' and 'B'",
+        ),
+    ):
+        read, error = _expand_pad_cell_pins(**variant)
+        check(
+            label,
+            sorted(set(read)) == expected and (reported in error if reported else not error),
+            f"via-cut layers read: {read}; error: {error!r}",
+        )
+
+
 def test_joined_pad_labels() -> None:
     import gds_extract as ge
 
@@ -1305,6 +1378,7 @@ def _synthetic_checks() -> None:
 
     print("\n9. Synthetic, contacted internal pads (poly-joined pad, missing-contact and tie controls)")
     test_contacted_internal_pads()
+    test_contacted_pads_skip_single_pad_poly()
     test_joined_pad_labels()
     test_met1_pin_to_poly()
 

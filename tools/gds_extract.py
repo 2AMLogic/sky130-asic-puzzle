@@ -290,6 +290,8 @@ def _add_contacted_pads(
         pads = set(li.query(cut))
         for p in poly.query(cut):
             through_poly.setdefault(p, set()).update(pads)
+    if all(len(pads) < 2 for pads in through_poly.values()):
+        return
     linked: dict[int, set[int]] = {}
     for pads in through_poly.values():
         for i in pads:
