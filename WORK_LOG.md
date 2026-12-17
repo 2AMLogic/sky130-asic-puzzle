@@ -15,6 +15,12 @@ updated.
 
 ### 2026-12-17
 
+- **PR #260**: perf: build each output history once per VCD replay comparison
+- **PR #259**: fix: report unconnected gate inputs as ModelError, not KeyError
+- **PR #257**: perf: resolve extractor layer indices once per layout
+- **Issue #252** (closed): Reuse signal histories during VCD replay comparison
+- **Issue #254** (closed): Report unconnected inputs as ModelError in the sequential model
+- **Issue #250** (closed): Resolve extraction region layer indices once per layout
 - **PR #251**: perf: build the seqmodel clock-path instance index once
 - **PR #249**: test: share one fixture runner in the LVS verdict self-test
 - **PR #247**: perf: run layout-independent inventory and pin checks once in CI
