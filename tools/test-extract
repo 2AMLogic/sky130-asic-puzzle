@@ -77,11 +77,10 @@ Eleven families of check:
   markers (issue #321): two tabs on one conductor, one that is exactly a
   second conductor, and one over no drawn shape. The two tabs are one
   shape, the third marker is that conductor, the fourth stays the marker
-  itself, and the order is that of the first match. Identity is the
-  geometry alone, whichever KLayout class carries it: a bare marker and a
-  same-geometry conductor reached from another layer are one shape. The
-  step still collapses a repeated marker in the raw pin list, and expands
-  no polygon to text.
+  itself, and the order is that of the first match. A second pin reaches
+  the routed port through a `met1` conductor with the same outline as its
+  bare `li1` marker. The step still collapses a repeated marker in the raw
+  pin list and expands no polygon to text.
 * **Synthetic, placements classified once** -- `gds_extract.classify`
   counted across a whole `gds_extract.extract` on the region fixture
   (issue #275): once per top-level placement, because the walk that gathers
@@ -187,16 +186,11 @@ def _synthbuf_cell(layout):
     return cell
 
 
-def _via_stack(top, layout, box) -> None:
-    """A vertical `li1`-through-`met3` stack at exactly `box`'s location:
-    same-size drawn shapes on every conductor layer 67-70 plus the cut
-    layers bridging them (67/68/69, i.e. mcon/via/via2). Lets a synthetic
-    top-level port label (met3, layer 70) reach all the way down to a
-    standard cell's `li1` pin without modelling a full via-cell placement.
-    """
-    for layer in (67, 68, 69, 70):
+def _via_stack(top, layout, box, *, bottom_layer: int = 67) -> None:
+    """Connect a met3 port down to the given layer (li1 by default) at `box`."""
+    for layer in range(bottom_layer, 71):
         top.shapes(layout.layer(layer, 20)).insert(box)
-    for layer in (67, 68, 69):
+    for layer in range(bottom_layer, 70):
         top.shapes(layout.layer(layer, 44)).insert(box)
 
 
@@ -750,11 +744,8 @@ def test_expanded_pin_shapes_deduplicated_by_polygon() -> None:
     `A`'s two tabs expand to one conductor and are one shape; the marker
     that equals a conductor is that conductor; the marker over nothing
     stays the marker itself; and the order is that of the first match.
-    Identity is the geometry alone, whichever KLayout class carries it:
-    the `met1` conductor `B`'s `met1` marker reaches is `B`'s bare `li1`
-    marker again, on a later layer, and adds nothing. Expanding serializes
-    no polygon, and the step still collapses a marker the resolver's own
-    deduplication let through, which is why the two steps stay apart.
+    `B` keeps both its bare `li1` marker and the coincident drawn `met1`
+    island. Its only route to port IN lands on that island.
     """
     import gds_extract as ge
     import gds_pins
@@ -799,10 +790,10 @@ def test_expanded_pin_shapes_deduplicated_by_polygon() -> None:
         expanded["A"] == [(67, tabbed), (67, own), (67, bare)],
         f"{shapes}",
     )
+    landing = db.Polygon(b_boxes[0])
     check(
-        "expand: a bare marker and a same-geometry conductor on another layer are one shape, "
-        "first layer kept",
-        expanded["B"] == [(67, db.Polygon(b_boxes[0]))],
+        "expand: B keeps its bare li1 marker and coincident met1 island in match order",
+        expanded["B"] == [(67, landing), (68, landing)],
         f"{[(layer, p.bbox()) for layer, p in expanded['B']]}",
     )
     check(
@@ -814,6 +805,20 @@ def test_expanded_pin_shapes_deduplicated_by_polygon() -> None:
         "expand: expanding the pins serializes no polygon",
         serializations[0] == 0,
         f"{serializations[0]} to_s() calls",
+    )
+
+    top = layout.create_cell("test_top")
+    top.insert(db.CellInstArray(cell.cell_index(), db.Trans()))
+    _via_stack(top, layout, db.Box(5020, 20, 5080, 80), bottom_layer=68)
+    _label(top, layout, 70, 5, "IN", 5050, 50)
+    with tempfile.TemporaryDirectory(prefix="test-extract-tabs-") as tmp:
+        gds = os.path.join(tmp, "tabs.gds")
+        layout.write(gds)
+        code, verilog, err = _run([sys.executable, EXTRACT, gds])
+    check(
+        "expand: extraction emits .B(IN) through the met1 landing",
+        code == 0 and ".B(IN)" in verilog,
+        err.strip() if code else "",
     )
 
 

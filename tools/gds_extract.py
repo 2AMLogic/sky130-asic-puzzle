@@ -232,11 +232,19 @@ def _expand_pin_shapes(layout, cell, raw_pins: dict[str, list[tuple[int, object]
             expanded[pin_name] = shapes
             continue
         out: list[tuple[int, object]] = []
-        seen: set[db.Polygon] = set()
+        # A bare marker can share an outline with a routed island on another
+        # layer. Keep both landing sites when querying top-level connectivity.
+        seen_islands: set[db.Polygon] = set()
+        seen_markers: set[db.Polygon] = set()
         for target_layer, poly in shapes:
             islands = _local_islands_for(target_layer)
             hits = islands.query(poly)
-            candidates = [islands.polygons[i] for i in hits] if hits else [poly]
+            if hits:
+                candidates = [islands.polygons[i] for i in hits]
+                seen = seen_islands
+            else:
+                candidates = [poly]
+                seen = seen_markers
             for cand in candidates:
                 if cand not in seen:
                     seen.add(cand)
