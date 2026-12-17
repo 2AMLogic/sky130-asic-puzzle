@@ -11,12 +11,10 @@ Three families of check:
   but is a different circuit, pin-role swaps on a commutative gate, and fill-cell
   count handling.  These need no external files, so they run anywhere.
 * **Seeded mappings** — the matcher driven in-process over a hand-seeded
-  correspondence.  The net-neighbourhood check is a guard the CLI's own
-  propagation never trips (a matched instance's nets are matched before any net
-  is processed), so it is exercised directly: a pre-matched instance whose
-  counterpart sits on a different net at that pin is reported with its cell,
-  pin and both nets, and a fully matched net is validated without a
-  list-membership scan of the pin groups.
+  correspondence to control which pairs are matched before the net walk.
+  The checks verify that the first neighbourhood mismatch identifies the
+  pair, cell, pin and both nets, and that a fully matched net is validated
+  without a list-membership scan of the pin groups.
 * **Warm-up regression fixtures** — `puzzle/warmup/01_netlist.v` renamed by
   `tools/rename` must compare equivalent, and each of the three mutations must be
   reported as *not* equivalent **and localised** (the failure text has to name
@@ -492,17 +490,19 @@ def seeded_checks() -> None:
     )
 
     ProbedGroup.probes = 0
-    process_net_seeded(
+    mm = process_net_seeded(
         FANOUT_NETLIST,
         FANOUT_NETLIST,
         {f"x{k}": f"x{k}" for k in range(FANOUT)},
         matcher_cls=ProbingMatcher,
     )
+    mismatch_note = f"\nunexpected {mm.kind}: {mm.summary}" if mm else ""
     expect(
         "seeded: a fully matched net is validated without a list-membership check "
         "on the pin groups",
-        ProbedGroup.probes == 0,
-        f"{ProbedGroup.probes} list-membership checks for {FANOUT} matched instances",
+        mm is None and ProbedGroup.probes == 0,
+        f"{ProbedGroup.probes} list-membership checks for {FANOUT} matched instances"
+        f"{mismatch_note}",
     )
 
 
