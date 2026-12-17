@@ -3,6 +3,18 @@
 
 Run with no arguments:  `tools/test-extract`
 
+    tools/test-extract --puzzle-verilog FILE
+
+With `--puzzle-verilog FILE` the same checks run, and the puzzle smoke
+test's Verilog -- otherwise written to a scratch directory and discarded
+with it -- is published to FILE once that smoke test's checks have passed
+(issue #235). The JSON stays temporary; the Verilog is staged in the same
+per-run scratch directory and moved to FILE only afterwards, so a failed
+puzzle smoke test never writes FILE. `scripts/puzzle-regression.sh` uses
+this to feed its comparison and floating-net gate from the smoke test's
+extraction instead of running `tools/extract` on `puzzle/puzzle.gds` a
+second time.
+
 Six families of check:
 
 * **Synthetic, well-formed** -- two tiny in-memory standard-cell instances
@@ -38,13 +50,21 @@ Six families of check:
 All of the above are SKIPPED, loudly, if no interpreter with an importable
 `klayout` module can be found.
 
-Exit status: 0 if every check that ran passed, 1 otherwise.
+A run that requested `--puzzle-verilog` fails where the above would skip:
+with no importable `klayout`, or with `puzzle/puzzle.gds` absent, it cannot
+produce the artifact, and a caller waiting on FILE must not read a skip as
+success.
+
+Exit status: 0 if every check that ran passed, 1 otherwise -- including a
+`--puzzle-verilog` run whose artifact could not be produced.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -53,7 +73,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
-from testutil import SKIP, _box, _label, check_cli_open_failures, make_tracker, require_klayout, skip_all_no_klayout, summarize
+from testutil import FAIL, SKIP, _box, _label, check_cli_open_failures, make_tracker, require_klayout, skip_all_no_klayout, summarize
 
 EXTRACT = os.path.join(HERE, "extract")
 COMPARE = os.path.join(HERE, "compare")
@@ -376,10 +396,23 @@ def _smoke_warmup() -> None:
         check("warmup: tools/compare reports EQUIVALENT", code == 0, (out + err).strip()[:600])
 
 
-def _smoke_puzzle() -> None:
+def _smoke_puzzle(verilog_out: str | None = None) -> None:
+    """With `verilog_out` (a `--puzzle-verilog` request), a missing
+    `puzzle/puzzle.gds` is a failure rather than a skip, and the Verilog this
+    one extraction writes is moved to `verilog_out` once every check here has
+    passed."""
     if not os.path.isfile(PUZZLE_GDS):
-        record("puzzle smoke test", SKIP, f"{PUZZLE_GDS} missing -- run scripts/fetch-puzzle.sh")
+        missing = f"{PUZZLE_GDS} missing -- run scripts/fetch-puzzle.sh"
+        if verilog_out is not None:
+            record(
+                "puzzle smoke test",
+                FAIL,
+                f"{missing} (--puzzle-verilog {verilog_out} cannot be written)",
+            )
+            return
+        record("puzzle smoke test", SKIP, missing)
         return
+    results_before = len(results)
     with tempfile.TemporaryDirectory(prefix="test-extract-smoke-") as tmp:
         out_v = os.path.join(tmp, "puzzle.v")
         out_json = os.path.join(tmp, "puzzle.json")
@@ -426,6 +459,8 @@ def _smoke_puzzle() -> None:
                     )
                     return
         check("puzzle: no supply pins (VPWR/VGND/VPB/VNB) emitted in any instance's connections", True)
+        if verilog_out is not None and all(r[1] != FAIL for r in results[results_before:]):
+            shutil.move(out_v, verilog_out)
 
 
 # ---------------------------------------------------------------------------
@@ -440,12 +475,36 @@ def test_cli_open_failures() -> None:
     check_cli_open_failures(check, EXTRACT, "tools/extract", "test-extract-open-fail-")
 
 
-def main() -> int:
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="tools/test-extract",
+        description="Self-test for tools/gds_extract.py (cell-level connectivity extraction).",
+    )
+    parser.add_argument(
+        "--puzzle-verilog",
+        metavar="FILE",
+        help="publish the puzzle smoke test's Verilog to FILE once that smoke test has passed "
+        "(a missing klayout or puzzle/puzzle.gds is then a failure, not a skip)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
     print("tools/test-extract")
     print("=" * 60)
 
     if not KLAYOUT_OK:
-        return skip_all_no_klayout(KLAYOUT_SKIP_REASON)
+        if args.puzzle_verilog is None:
+            return skip_all_no_klayout(KLAYOUT_SKIP_REASON)
+        record(
+            "puzzle smoke test",
+            FAIL,
+            f"--puzzle-verilog {args.puzzle_verilog} requested, but klayout is not importable: "
+            f"{KLAYOUT_SKIP_REASON}",
+        )
+        print("=" * 60)
+        return summarize(results)
 
     print("\n1. Synthetic, well-formed (rotation + naming + direction)")
     test_well_formed_rotation_and_naming()
@@ -463,7 +522,7 @@ def main() -> int:
     _smoke_warmup()
 
     print("\n6. Real-file smoke test (puzzle: counts + ports, no ground truth to compare)")
-    _smoke_puzzle()
+    _smoke_puzzle(args.puzzle_verilog)
 
     print("\n7. CLI GDS-open failure paths (no such file / could not read)")
     test_cli_open_failures()
