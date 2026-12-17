@@ -15,6 +15,10 @@ updated.
 
 ### 2026-12-17
 
+- **PR #319**: refactor: group extractor synthetic checks into one stubbed function
+- **PR #316**: refactor: resolve pin labels from one ordered target-layer mapping
+- **Issue #317** (closed): Stub the extractor synthetic checks as a group in publication tests
+- **Issue #315** (closed): Use one ordered mapping for standard-cell GDS pin-label sources
 - **PR #314**: perf: index shift-register stages by feeder in the structural report
 - **PR #313**: perf: key the reference extractor's island index by polygon
 - **PR #309**: perf: count fill instances by cell instead of retaining records
