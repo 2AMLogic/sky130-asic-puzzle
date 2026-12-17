@@ -18,7 +18,10 @@
 # --layout puzzle (issue #242) keeps the self-test's synthetic and CLI failure
 # checks here and leaves out its warm-up smoke test, which repeated the
 # warm-up regression's own extraction and comparison of 04_final.gds. That
-# smoke test runs once per CI run, as scripts/warmup-regression.sh step 4.
+# smoke test runs once per CI run, as scripts/warmup-regression.sh step 4,
+# which CI runs with --extractor-smoke-only (issue #269): this is the job's
+# only run of the extractor's layout-independent checks, so a synthetic or
+# CLI failure fails here.
 #
 # Steps 3 and 4 run tools/test-inventory and tools/test-pins with --layout
 # puzzle --smoke-only (issues #238, #243): only the full layout's instance

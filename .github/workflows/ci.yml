@@ -121,7 +121,14 @@ jobs:
         # distinct from "not defined". Inline fixtures only: needs no PDK, no
         # iverilog and no fetched upstream files; kept ahead of the fetch so it
         # is embargo-trivial.
-        run: python3 -m tools.sim.selftest_celltable
+        # --only fixture (issue #286) leaves out the golden 69-cell check. It
+        # needs the sky130 models this job provisions only later, so the bare
+        # invocation read the committed baseline, looked for a PDK, reported a
+        # skip, and the self-test gate below had to run the fixture and
+        # declaration checks a second time to reach the golden check. Each
+        # group now runs once per job: the fixture, the negative control and
+        # the declaration contracts here, the golden comparison in the gate.
+        run: python3 -m tools.sim.selftest_celltable --only fixture
 
       - name: LVS verdict-comparison selftest (no PDK, no puzzle files)
         # issue #158: scripts/warmup-klt-lvs.sh used to exit 0 whenever the
@@ -258,9 +265,13 @@ jobs:
         # solve.py, seqmodel.py or celltable.py now fails CI. Runs after the
         # fetch because selftest_replay, the directed run and selftest_solve
         # read puzzle/warmup/01_netlist.v.
+        # --celltable-golden-only (issue #286) narrows selftest_celltable to
+        # its golden 69-cell comparison, the half that needs the models. The
+        # fixture, negative control and declaration contracts ran once, ahead
+        # of the fetch, in the celltable step above.
         env:
           PDK_ROOT: ${{ github.workspace }}/build/pdk-root
-        run: ./scripts/sim-selftests.sh --require-pdk
+        run: ./scripts/sim-selftests.sh --require-pdk --celltable-golden-only
 
       - name: Warm-up regression (warm-up files only)
         # Runs tools/test-compare (comparator self-test + three mutation tests),
@@ -271,7 +282,10 @@ jobs:
         # build/warmup-extracted.v (issue #242). --require-klt also gates the
         # independent extraction. Only warm-up layout files are read here.
         # Inventory and pins run their synthetic and CLI checks here once.
-        run: ./scripts/warmup-regression.sh --no-fetch --require-klt
+        # --extractor-smoke-only (issue #269) narrows tools/test-extract to
+        # its warm-up smoke test: the extractor's synthetic and CLI checks
+        # run once too, in the puzzle regression below.
+        run: ./scripts/warmup-regression.sh --no-fetch --require-klt --extractor-smoke-only
 
       - name: Warm-up LVS envelopes reproduce (klt lvs --check)
         # issue #159: re-extracts the warm-up layout netlist and runs the cheap
@@ -292,11 +306,13 @@ jobs:
         # issue #68: puzzle.gds -> tools/extract and klt extract -> compare
         # against evidence/puzzle-extracted.v, the zero-floating-net invariant,
         # and a mutation check. tools/test-extract --layout puzzle keeps its
-        # synthetic and CLI checks here, asserts the contacted-pad join of
-        # evidence/klt-extract.md Run 5 on the real layout, and leaves the
-        # warm-up extraction to the warm-up regression (issue #242). Inventory
-        # and pins use --layout puzzle --smoke-only for the full layout's
-        # instance counts and zero-unresolved-pins check (issues #238, #243).
+        # synthetic and CLI checks here and asserts the contacted-pad join of
+        # evidence/klt-extract.md Run 5 on the real layout. This is the job's
+        # only run of those layout-independent checks, so a synthetic or CLI
+        # failure fails this step (issue #269). The warm-up extraction is left
+        # to the warm-up regression (issue #242). Inventory and pins use
+        # --layout puzzle --smoke-only for the full layout's instance counts
+        # and zero-unresolved-pins check (issues #238, #243).
         run: ./scripts/puzzle-regression.sh --no-fetch --require-klt
 
       - name: Assert no upstream puzzle file is tracked

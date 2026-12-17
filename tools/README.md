@@ -539,7 +539,9 @@ port map is unchanged vs the committed baseline — the golden check resolves
 the models with `resolve_sky130_models()` (issue #122: the map is measured
 identical across the volare and ciel installs, so it no longer pins the
 recorded path) and is skipped, naming the missing prerequisite, only when
-no sky130 install resolves):
+no sky130 install resolves. `--only fixture` runs the no-PDK checks alone;
+`--only golden` runs the golden check alone, and there a missing PDK is a
+failure, not a skip — issue #286):
 
 ```sh
 python3 -m tools.sim.selftest_celltable
@@ -564,10 +566,14 @@ directed `run_warmup_directed` run that gates the shift-load protocol's
 semantics and `selftest_solve` (below), which needs `python-sat` besides
 `iverilog` and the models (issue #118).
 `selftest_cli` runs as its own earlier CI step, ahead of the puzzle fetch
-(issue #102: embargo-trivial). `selftest_celltable` runs there too — its
-fixture and negative control need nothing — and runs again in the gate once
-the PDK is provisioned, where the golden 69-cell check resolves instead of
-skipping (issue #122).
+(issue #102: embargo-trivial). `selftest_celltable` is split across the two
+stages so each of its checks runs once per job (issue #286): the early step
+runs `python3 -m tools.sim.selftest_celltable --only fixture` — the fixture,
+negative control and declaration contracts, which need nothing — and the
+gate passes `--celltable-golden-only`, which selects the golden 69-cell check
+alone, once the PDK is provisioned and it resolves instead of skipping
+(issue #122). With no argument the module and the gate both still run
+everything.
 
 See `evidence/warmup-sim.md`, `evidence/puzzle-replay.md` and
 `evidence/puzzle-solve.md` for recorded results and current status.

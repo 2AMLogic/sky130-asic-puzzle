@@ -83,16 +83,14 @@ def census(layout, source: str) -> Census:
 
     by_class: Counter[str] = Counter()
     other_cells: list[str] = []
+    distinct_library_cells = 0
     for name, count in by_cell.items():
         cls = classify(name)
         by_class[cls] += count
         if cls == InstanceClass.OTHER:
             other_cells.append(name)
-
-    non_library_classes = (InstanceClass.VIA, InstanceClass.OTHER)
-    distinct_library_cells = sum(
-        1 for name in by_cell if classify(name) not in non_library_classes
-    )
+        elif cls != InstanceClass.VIA:
+            distinct_library_cells += 1
 
     top_ports: dict[str, list[str]] = {}
     for (layer_num, datatype), label in TOP_PORT_LABEL_SOURCES.items():

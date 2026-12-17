@@ -39,7 +39,10 @@
 #      instead of skipping, and a failed check leaves an existing file there
 #      untouched. The puzzle regression runs the same self-test with its
 #      warm-up half left out (--layout puzzle), so CI extracts and compares
-#      the warm-up once, here.
+#      the warm-up once, here. By default the self-test also runs the
+#      extractor's synthetic cases and CLI GDS-open failure probes. CI passes
+#      --extractor-smoke-only (issue #269) to run just the warm-up smoke test
+#      in step 4. The puzzle regression runs the layout-independent checks.
 #
 # Extraction output is written to build/ (gitignored) and never committed: it is
 # a derived representation of an upstream file that carries no license
@@ -54,10 +57,12 @@ source "$ROOT/scripts/lib/extraction-mutation-check.sh"
 
 FETCH=1
 REQUIRE_KLT=0
+EXTRACTOR_SMOKE_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --no-fetch) FETCH=0 ;;
     --require-klt) REQUIRE_KLT=1 ;;
+    --extractor-smoke-only) EXTRACTOR_SMOKE_ONLY=1 ;;
     -h|--help)
       sed -n '2,/^[^#]/{ /^[^#]/d; p; }' "${BASH_SOURCE[0]}"
       exit 0
@@ -110,10 +115,15 @@ mkdir -p "$BUILD"
 # Issue #242. Before, this step ran tools/extract and tools/compare itself
 # and the puzzle regression's extractor self-test repeated both. The smoke
 # test prints the comparator's report, and --warmup-verilog publishes its
-# staged Verilog to $EXTRACTED after all checks pass, including the CLI
-# checks. The artifact request requires both warm-up files and klayout.
-echo "running: tools/test-extract --layout warmup --warmup-verilog $EXTRACTED"
-"$ROOT/tools/test-extract" --layout warmup --warmup-verilog "$EXTRACTED"
+# staged Verilog to $EXTRACTED after all checks pass, the CLI checks
+# included unless --extractor-smoke-only left them out (issue #269). The
+# artifact request requires both warm-up files and klayout.
+EXTRACT_ARGS=(--layout warmup --warmup-verilog "$EXTRACTED")
+if [ "$EXTRACTOR_SMOKE_ONLY" -eq 1 ]; then
+  EXTRACT_ARGS+=(--smoke-only)
+fi
+echo "running: tools/test-extract ${EXTRACT_ARGS[*]}"
+"$ROOT/tools/test-extract" "${EXTRACT_ARGS[@]}"
 if [[ ! -f "$EXTRACTED" || ! -s "$EXTRACTED" ]]; then
   echo "FAILED — expected a nonempty Verilog file at $EXTRACTED." >&2
   exit 1

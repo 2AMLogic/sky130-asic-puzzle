@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ROOT / "evidence"
@@ -18,6 +18,22 @@ class ExtractArtifactsTest(unittest.TestCase):
     def setUp(self):
         self.scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.main = runpy.run_path(str(ROOT / "tools/test-extract"))["main"]
+        # CI runs the real layout-independent checks in the puzzle regression.
+        # Stub them here so the default-mode tests can exercise publication in
+        # isolation and the smoke-only test can assert they were never called.
+        self.layout_independent_checks = {
+            name: Mock(name=name)
+            for name in (
+                "test_well_formed_rotation_and_naming",
+                "test_conb_hi_lo_ports_are_outputs",
+                "test_unconnected_pin_is_hard_error",
+                "test_spurious_supply_short_is_hard_error",
+                "test_gather_regions_resolves_layer_indices_once",
+                "test_placements_classified_once",
+                "test_contacted_internal_pads",
+                "test_cli_open_failures",
+            )
+        }
         # Replay the two extractor outputs at the subprocess boundary. The smoke
         # assertions, result tracker and file publication run as in the CLI.
         self.enterContext(patch.dict(self.main.__globals__, {
@@ -25,6 +41,7 @@ class ExtractArtifactsTest(unittest.TestCase):
             "PUZZLE_GDS": str(EVIDENCE / "puzzle-netlist.json"),
             "WARMUP_NETLIST": str(EVIDENCE / "warmup-extracted.v"),
             "_run": self.replay,
+            **self.layout_independent_checks,
             # The Run 5 pad-join checks read puzzle.gds and extract again in
             # process, past the boundary replayed here, so they need the layout
             # this stand-in is not.
@@ -56,8 +73,8 @@ class ExtractArtifactsTest(unittest.TestCase):
         def fail_cli_check():
             check("late CLI check", False)
 
-        with patch.dict(self.main.__globals__, test_cli_open_failures=fail_cli_check):
-            status, log = self.invoke(f"--{layout}-verilog", dest)
+        self.layout_independent_checks["test_cli_open_failures"].side_effect = fail_cli_check
+        status, log = self.invoke(f"--{layout}-verilog", dest)
         self.assertEqual(status, 1, log)
         self.assertIn("FAIL   late CLI check", log)
         self.assertIn("1 failed, 0 skipped", log)
@@ -105,6 +122,31 @@ class ExtractArtifactsTest(unittest.TestCase):
         self.assertEqual(status, 1, log)
         self.assertIn(str(dest), log)
         self.assertEqual(list(dest.iterdir()), [])
+
+    def test_smoke_only_publishes_warmup_file_without_layout_independent_checks(self):
+        dest = self.scratch / "warmup.v"
+        status, log = self.invoke("--layout", "warmup", "--smoke-only", "--warmup-verilog", dest)
+        self.assertEqual(status, 0, log)
+        self.assertIn("4 passed, 0 failed, 0 skipped", log)
+        self.assertEqual(dest.read_bytes(), (EVIDENCE / "warmup-extracted.v").read_bytes())
+        for check in self.layout_independent_checks.values():
+            check.assert_not_called()
+
+    def test_smoke_only_failed_equivalence_preserves_warmup_file(self):
+        dest = self.scratch / "warmup.v"
+        original = b"previous output\x00\xff"
+        dest.write_bytes(original)
+
+        def reject(cmd):
+            if Path(cmd[1]).name == "compare":
+                return 1, "NOT EQUIVALENT", ""
+            return self.replay(cmd)
+
+        with patch.dict(self.main.__globals__, _run=reject):
+            status, log = self.invoke("--layout", "warmup", "--smoke-only", "--warmup-verilog", dest)
+        self.assertEqual(status, 1, log)
+        self.assertIn("FAIL   warmup: tools/compare reports EQUIVALENT", log)
+        self.assertEqual(dest.read_bytes(), original)
 
 
 if __name__ == "__main__":
