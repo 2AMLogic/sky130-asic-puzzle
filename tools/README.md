@@ -317,7 +317,7 @@ Verilator, and is sufficient for this repo's 92-flop scale.
 | `tools/sim/run_warmup_cross_check.py` | CLI: cross-netlist agreement on `S` between a reference and a candidate warm-up netlist over a shared randomized stimulus (issue #5 acceptance criterion 2) |
 | `tools/sim/celltable.py` | measures each standard cell's truth table by simulating the PDK models (stage 7) |
 | `tools/sim/seqmodel.py` | cycle-level Boolean model of a netlist: flops + topologically ordered gates (stage 7) |
-| `tools/sim/selftest_seqmodel.py` | self-tests `seqmodel.py`'s clock-path checks on six inline netlists (a direct and a buffered clock build the expected model; an undriven clock net, an inverter and a clock cycle raise their exact `ModelError`; a design with no flip-flop builds with no clock walk), and counts instance-list scans in `build_model()` to pin the one clock-path index shared by every flip-flop (issue #245: two scans with flip-flops, one without, plus a control that patches the per-flip-flop rebuild back in); needs no PDK, `iverilog`, `python-sat` or `puzzle/` file |
+| `tools/sim/selftest_seqmodel.py` | self-tests `seqmodel.py`'s clock-path checks on six inline netlists (a direct and a buffered clock build the expected model; an undriven clock net, an inverter and a clock cycle raise their exact `ModelError`; a design with no flip-flop builds with no clock walk), counts instance-list scans in `build_model()` to pin the one clock-path index shared by every flip-flop (issue #245: two scans with flip-flops, one without, plus a control that patches the per-flip-flop rebuild back in), and checks that a gate with an input pin left unconnected raises a `ModelError` naming the instance, the cell and the pin rather than a raw `KeyError` (issue #254); needs no PDK, `iverilog`, `python-sat` or `puzzle/` file |
 | `tools/sim/structure.py` | flip-flop-level structural analysis: does the state decompose? (stage 7) |
 | `tools/sim/bmc.py` | bounded model checking — CNF unrolling + SAT (stage 7) |
 | `tools/sim/solve.py` | the model → structure → solve → verify-by-simulation pipeline (stage 7) |
@@ -493,12 +493,14 @@ no sky130 install resolves):
 python3 -m tools.sim.selftest_celltable
 ```
 
-Sequential-model clock-path self-test (six inline netlists pin the model a
-direct or buffered clock builds and the exact `ModelError` an undriven,
-inverted or cyclic clock raises, and an instance-list scan count pins the
-one clock-path index every flip-flop's walk shares — with a control that
-patches the per-flip-flop rebuild back in; no PDK, `iverilog`,
-`python-sat` or fetched file required):
+Sequential-model self-test (six inline netlists pin the clock-path checks:
+the model a direct or buffered clock builds and the exact `ModelError` an
+undriven, inverted or cyclic clock raises, and an instance-list scan count
+pins the one clock-path index every flip-flop's walk shares — with a control
+that patches the per-flip-flop rebuild back in; a seventh checks that a gate
+with an input pin left unconnected raises a `ModelError` naming the
+instance, the cell and the pin, not a raw `KeyError`, issue #254. No PDK,
+`iverilog`, `python-sat` or fetched file required):
 
 ```sh
 python3 -m tools.sim.selftest_seqmodel
