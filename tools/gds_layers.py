@@ -104,19 +104,13 @@ def classify(cell_name: str) -> str:
 # ---------------------------------------------------------------------------
 
 # (layer, datatype) pairs that carry a pin NAME as GDS text, inside a
-# standard-cell *definition* (not an instance placement).
-LABEL_SOURCES = (
-    (67, 5),  # li1.label   -- signal pin names (A, B, X, Y, D, Q, CLK, ...)
-    (68, 5),  # met1.label  -- VPWR / VGND
-    (64, 5),  # nwell.label -- VPB (n-well bias)
-    (64, 59),  # VNB -- see PIN_TARGET_LAYER below for why this isn't 64/16
-)
-
-# The (layer, datatype=16 -- KLayout's ".pin" purpose) shape a label's text
-# position is expected to land inside, keyed by the label's own (layer,
-# datatype).
+# standard-cell *definition* (not an instance placement), each mapped to the
+# layer number of the ".pin" shape (datatype 16 -- KLayout's ".pin" purpose)
+# that a label's text position is expected to land inside. This mapping is
+# the one declaration of those sources: `gds_pins._match_pin_shapes` visits
+# them in this order.
 #
-# This is *not* always "same layer number, datatype 16": (64, 59)'s VNB
+# The target is *not* always "same layer number, datatype 16": (64, 59)'s VNB
 # label sits at nwell's layer number (64) by GDS-export convention, but the
 # substrate-tap pin shape it actually marks is drawn on the p-well layer,
 # 122 -- confirmed by an exhaustive point-in-polygon search across all 69
@@ -124,10 +118,10 @@ LABEL_SOURCES = (
 # `tools/test-pins`). Do not "simplify" this to a same-layer-number rule
 # without re-running that search -- it would silently break VNB resolution.
 PIN_TARGET_LAYER = {
-    (67, 5): 67,
-    (68, 5): 68,
-    (64, 5): 64,
-    (64, 59): 122,
+    (67, 5): 67,  # li1.label   -- signal pin names (A, B, X, Y, D, Q, CLK, ...)
+    (68, 5): 68,  # met1.label  -- VPWR / VGND
+    (64, 5): 64,  # nwell.label -- VPB (n-well bias)
+    (64, 59): 122,  # VNB -- nwell's layer number; see above for why this isn't 64/16
 }
 
 PIN_DATATYPE = 16  # ".pin" purpose, on whichever layer number it lives
