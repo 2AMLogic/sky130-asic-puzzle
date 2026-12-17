@@ -16,16 +16,16 @@ warm-up regression green (issue #238).
 `--smoke-only` (opt-in, issue #243) runs only the real-file smoke tests
 `--layout` selects and drops the synthetic and CLI failure checks, which
 depend on no real layout. `scripts/warmup-regression.sh` keeps those
-families (33 checks with `--layout warmup`) and
+families (35 checks with `--layout warmup`) and
 `scripts/puzzle-regression.sh` passes `--layout puzzle --smoke-only` (the
 3 `puzzle:` checks), so CI runs each layout-independent check once: the two
-label sets are disjoint and their union is the no-argument run's 36.
+label sets are disjoint and their union is the no-argument run's 38.
 
-Seven families of check:
+Eight families of check:
 
 * **Synthetic, well-formed** -- a tiny in-memory cell built with KLayout's
   own API (no file on disk) carrying one pin on each of the four label
-  sources (`gds_layers.LABEL_SOURCES`), including the VNB case whose pin
+  sources (`gds_layers.PIN_TARGET_LAYER`), including the VNB case whose pin
   shape lives on a *different* GDS layer number (122) than its label (64) --
   the one case the association logic cannot get right by assuming "same
   layer number".
@@ -45,20 +45,24 @@ Seven families of check:
   (`gds_pins._match_pin_shapes`) on a cell whose li1 layer carries three
   label occurrences, two overlapping `.pin` shapes under one label and an
   unlabelled decoy shape, run through a stand-in for the cell that counts
-  its shape walks and the candidate polygons converted to microns. However
-  many labels land on a target layer (issue #298), it is walked once and
-  each of its candidate polygons converted once per cell match, and the
-  match list must still be the per-occurrence result: the same polygons in
-  label-occurrence-then-shape order, with the redundant occurrence and the
-  decoy unmatched. A cell matched right afterwards (the well-formed cell)
+  its shape walks and the candidate polygons converted to microns. The
+  matcher walks each target layer used by a label once and converts each
+  of its candidate polygons once (issue #298). It skips the pin box on an
+  unused target layer. The match list must still contain the same polygons
+  in label-occurrence-then-shape order, with the redundant occurrence and
+  the decoy unmatched. A cell matched right afterwards (the well-formed cell)
   must be matched against its own shapes: none of the enumeration outlives
   one cell match.
+* **Synthetic, mapping-only label source** -- the mapping is the one
+  declaration of the label sources (issue #315): with one entry added to
+  `gds_pins.PIN_TARGET_LAYER` alone, a label on synthetic 200/5 whose pin
+  shape is on 201/16, both views must resolve a pin labelled only there.
 * **Synthetic, deliberately corrupted** -- a label with *no* containing
   `.pin` shape at all on any occurrence. Must raise `PinResolutionError`
   naming both the cell and the specific pin -- this is what proves the
   total-or-loud contract (issue #1) is enforced, not just documented.
 
-The first four synthetic families exercise both public resolvers on the
+The first five synthetic families exercise both public resolvers on the
 same cells: `resolve_cell_pins` (the JSON view) and
 `resolve_cell_pin_shapes` (the native view `tools/gds_extract.py` uses)
 share one label-to-shape search (issue #164), so each synthetic check that
@@ -138,10 +142,8 @@ def _well_formed_cell(name: str = "sky130_fd_sc_hd__synth_2"):
 
 
 def _multi_label_cell(name: str = "sky130_fd_sc_hd__synthmulti_2"):
-    """The well-formed cell's four label sources, with li1 carrying what
-    makes a walk per label occurrence repeat itself (issue #298): three
-    label occurrences on that one target layer, two overlapping `.pin`
-    shapes under the first label, and a fourth shape no label lands in."""
+    """Three li1 labels share one target layer. A second target layer
+    carries a pin box but has no labels targeting it."""
     layout = db.Layout()
     layout.dbu = 0.001
     cell = layout.create_cell(name)
@@ -162,9 +164,8 @@ def _multi_label_cell(name: str = "sky130_fd_sc_hd__synthmulti_2"):
     _box(cell, layout, 68, 16, 0, -100, 100, 0)
     _label(cell, layout, 68, 5, "VGND", 50, -50)
 
-    # VPB: nwell.pin (64/16) + nwell.label (64/5)
+    # No 64/5 label targets this box.
     _box(cell, layout, 64, 16, 0, 900, 100, 1000)
-    _label(cell, layout, 64, 5, "VPB", 50, 950)
 
     # VNB: label sits at layer 64 (datatype 59), pin shape at layer 122.
     _box(cell, layout, 122, 16, 0, -100, 100, 0)
@@ -332,10 +333,10 @@ class _CountingPolygon:
 
 
 def test_matcher_enumerates_each_target_layer_once() -> None:
-    """One cell match walks each target layer's `.pin` shapes, and converts
-    each of its candidate polygons to microns, once -- however many label
-    occurrences land on that layer (issue #298) -- and still returns what a
-    walk per occurrence returns: every label is tested against every
+    """One cell match walks each used target layer's `.pin` shapes once and
+    converts each candidate polygon on those layers once (issue #298).
+    Unused target layers get zero walks and conversions. The match list is
+    the same as a walk per occurrence: every label is tested against every
     candidate, so the match list keeps its label-occurrence-then-shape
     order and neither a redundant occurrence nor an unlabelled shape adds
     a match. The enumeration lasts one cell match: a cell matched
@@ -347,33 +348,36 @@ def test_matcher_enumerates_each_target_layer_once() -> None:
     counting = _CountingCell(cell)
     counted = gds_pins._match_pin_shapes(layout, counting)
 
-    targets = sorted({gds_pins.PIN_TARGET_LAYER[src] for src in gds_pins.LABEL_SOURCES})
-    pin_layers = {layer: layout.layer(layer, gds_pins.PIN_DATATYPE) for layer in targets}
     occurrences: dict[int, int] = {}
-    for layer_num, datatype in gds_pins.LABEL_SOURCES:
-        target = gds_pins.PIN_TARGET_LAYER[(layer_num, datatype)]
+    for (layer_num, datatype), target in gds_pins.PIN_TARGET_LAYER.items():
         labels = sum(1 for s in cell.each_shape(layout.layer(layer_num, datatype)) if s.is_text())
         occurrences[target] = occurrences.get(target, 0) + labels
-    candidates = {
-        layer: sum(1 for s in cell.each_shape(li) if not s.is_text())
+    pin_layers = {layer: layout.layer(layer, gds_pins.PIN_DATATYPE) for layer in occurrences}
+    expected_conversions = sum(
+        1
         for layer, li in pin_layers.items()
-    }
+        if occurrences[layer]
+        for shape in cell.each_shape(li)
+        if shape.polygon is not None
+    )
 
     check(
-        "once per layer: each target layer's .pin shapes walked once, however many labels land "
-        "on it",
-        all(counting.walks.get(li) == 1 for li in pin_layers.values()),
+        "once per layer: one .pin walk per used target layer and zero per unused layer",
+        all(
+            counting.walks.get(li, 0) == (1 if occurrences[layer] else 0)
+            for layer, li in pin_layers.items()
+        ),
         "; ".join(
-            f"layer {layer}: {counting.walks.get(li)} walk(s) "
+            f"layer {layer}: {counting.walks.get(li, 0)} walk(s) "
             f"for {occurrences[layer]} label occurrence(s)"
             for layer, li in pin_layers.items()
         ),
     )
     check(
-        "once per layer: each candidate polygon converted to microns once per cell match",
-        counting.conversions == sum(candidates.values()),
-        f"{counting.conversions} conversion(s) for {sum(candidates.values())} candidate "
-        f"polygon(s) on {len(targets)} target layer(s)",
+        "once per layer: each candidate polygon on a used layer converted to microns once",
+        counting.conversions == expected_conversions,
+        f"{counting.conversions} conversion(s) for {expected_conversions} candidate "
+        "polygon(s) on used target layers",
     )
 
     def _key(matches) -> dict:
@@ -398,7 +402,6 @@ def test_matcher_enumerates_each_target_layer_once() -> None:
         "A": [(67, key) for key in li1_walk if key in under_a],
         "B": [(67, _box_key(200, 0, 300, 100))],
         "VGND": [(68, _box_key(0, -100, 100, 0))],
-        "VPB": [(64, _box_key(0, 900, 100, 1000))],
         "VNB": [(122, _box_key(0, -100, 100, 0))],
         "VPWR": [(68, _box_key(0, 900, 100, 1000))],
     }
@@ -419,6 +422,40 @@ def test_matcher_enumerates_each_target_layer_once() -> None:
         _key(later)["A"] == [(67, _box_key(0, 0, 100, 100))],
         f"{_key(later)}",
     )
+
+
+def test_mapping_only_label_source() -> None:
+    """`gds_layers.PIN_TARGET_LAYER` is the one declaration of the label
+    sources -- a (layer, datatype) carrying a pin name, mapped to the layer
+    its `.pin` shape is drawn on -- and the shared search visits the mapping
+    itself (issue #315). An entry added to the mapping alone, a label on
+    synthetic 200/5 whose pin shape is on 201/16, must therefore be enough
+    for both views to resolve a pin labelled only there."""
+    import gds_pins
+
+    layout = db.Layout()
+    layout.dbu = 0.001
+    cell = layout.create_cell("sky130_fd_sc_hd__synthmap_2")
+    _box(cell, layout, 201, 16, 0, 0, 100, 100)
+    _label(cell, layout, 200, 5, "A", 50, 50)
+
+    declared = gds_pins.PIN_TARGET_LAYER
+    gds_pins.PIN_TARGET_LAYER = {**declared, (200, 5): 201}
+    try:
+        result = gds_pins.resolve_cell_pins(layout, cell)
+        check(
+            "mapping-only source: JSON view resolves a pin whose label layer the mapping alone declares",
+            set(result.pins) == {"A"} and result.pins["A"].layer == (201, 16),
+            str(result.pins.get("A")),
+        )
+        shapes = gds_pins.resolve_cell_pin_shapes(layout, cell)
+        check(
+            "mapping-only source: native view resolves the same pin on layer 201",
+            [layer for layer, _ in shapes.get("A", ())] == [201],
+            str(shapes.get("A")),
+        )
+    finally:
+        gds_pins.PIN_TARGET_LAYER = declared
 
 
 def test_total_or_loud() -> None:
@@ -543,22 +580,25 @@ def main(argv: list[str] | None = None) -> int:
         print("\n3. Synthetic, coincident two-layer pin (both views)")
         test_coincident_two_layer_pin()
 
-        print("\n4. Synthetic, matcher enumeration counted (once per target layer)")
+        print("\n4. Synthetic, matcher enumeration counted (once per used target layer)")
         test_matcher_enumerates_each_target_layer_once()
 
-        print("\n5. Synthetic, deliberately corrupted (total-or-loud contract, both views)")
+        print("\n5. Synthetic, mapping-only label source (both views)")
+        test_mapping_only_label_source()
+
+        print("\n6. Synthetic, deliberately corrupted (total-or-loud contract, both views)")
         test_total_or_loud()
 
     if args.layout != "puzzle":
-        print("\n6. Real-file smoke test (warm-up, 18 cells)")
+        print("\n7. Real-file smoke test (warm-up, 18 cells)")
         _smoke_test("warmup", WARMUP_GDS, 18, required=args.layout == "warmup")
 
     if args.layout != "warmup":
-        print("\n7. Real-file smoke test (puzzle, 69 cells)")
+        print("\n8. Real-file smoke test (puzzle, 69 cells)")
         _smoke_test("puzzle", PUZZLE_GDS, 69, required=args.layout == "puzzle")
 
     if not args.smoke_only:
-        print("\n8. CLI GDS-open failure paths (no such file / could not read)")
+        print("\n9. CLI GDS-open failure paths (no such file / could not read)")
         test_cli_open_failures()
 
     print("=" * 60)

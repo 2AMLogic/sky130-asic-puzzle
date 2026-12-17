@@ -7,7 +7,7 @@ own local coordinate system (no instance transform applied -- see
 
 Algorithm (see `gds_layers.py` for the layer table this walks):
 
-1. For each of the four known pin-label sources (`LABEL_SOURCES`), collect
+1. For each known pin-label source (`PIN_TARGET_LAYER`, in order), collect
    every text shape in the cell: a (pin name, position) pair.
 2. Group those by pin name -- a cell's `Y` pin, say, may carry several label
    occurrences at different points along its routed shape.
@@ -41,7 +41,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
-from gds_layers import LABEL_SOURCES, LIBRARY_PREFIX, PIN_DATATYPE, PIN_TARGET_LAYER
+from gds_layers import LIBRARY_PREFIX, PIN_DATATYPE, PIN_TARGET_LAYER
 from klayout import db
 
 
@@ -112,8 +112,7 @@ def _match_pin_shapes(layout, cell) -> dict[str, list[tuple[int, db.Polygon]]]:
     dbu = layout.dbu
     # name -> list of (target_layer_number, occurrence point, in dbu units)
     occurrences: dict[str, list[tuple[int, object]]] = {}
-    for layer_num, datatype in LABEL_SOURCES:
-        target_layer = PIN_TARGET_LAYER[(layer_num, datatype)]
+    for (layer_num, datatype), target_layer in PIN_TARGET_LAYER.items():
         li = layout.layer(layer_num, datatype)
         for shape in cell.each_shape(li):
             if not shape.is_text():
