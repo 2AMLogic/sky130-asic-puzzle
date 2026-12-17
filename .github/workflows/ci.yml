@@ -45,6 +45,13 @@ jobs:
     name: Warm-up regression + embargo check
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # The open_pdks pin, defined once (issue #261): the PDK cache key and
+      # the ciel install command below both read this value, so a re-pin can
+      # never leave the key on the old commit while the command names the
+      # new one (a hit on the old key restores the previous behavioural
+      # model, and the install is then skipped as "already there").
+      OPEN_PDKS_COMMIT: f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7
 
     steps:
       - name: Check out this repository
@@ -173,24 +180,26 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/pdk-root
-          key: sky130-pdk-f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7-sky130_fd_sc_hd
+          key: sky130-pdk-${{ env.OPEN_PDKS_COMMIT }}-sky130_fd_sc_hd
 
       - name: Provision the pinned sky130_fd_sc_hd behavioural models
         # issue #108. ciel (volare's successor) downloads per-library
         # tarballs, so -l sky130_fd_sc_hd narrows the install to the one
         # library these netlists use instead of a full sky130A. Both the
         # tool and the commit are pinned (klayout-tools==0.9.2 pin
-        # convention): the commit is pinned literally so a model-file change
-        # (the #98 class of breakage) should surface at the bump, not
-        # silently, and ciel itself at 3.2.0 so the fetcher cannot change
-        # under that pin. f6eeac7… is the install this repo's evidence was
-        # produced against. Skipped when the cache already holds it.
+        # convention): the commit is pinned literally, once, in the
+        # job-level OPEN_PDKS_COMMIT the cache key above reads as well
+        # (issue #261), so a model-file change (the #98 class of breakage)
+        # should surface at the bump, not silently, and ciel itself at
+        # 3.2.0 so the fetcher cannot change under that pin. f6eeac7… is
+        # the install this repo's evidence was produced against. Skipped
+        # when the cache already holds it.
         env:
           PDK_ROOT: ${{ github.workspace }}/build/pdk-root
         run: |
           if [ ! -f "$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/verilog/sky130_fd_sc_hd.v" ]; then
             pip install "ciel==3.2.0"
-            ciel enable --pdk sky130 f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7 \
+            ciel enable --pdk sky130 "$OPEN_PDKS_COMMIT" \
               -l sky130_fd_sc_hd --pdk-root "$PDK_ROOT"
           fi
           ls "$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/verilog/"
