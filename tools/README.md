@@ -309,6 +309,7 @@ Verilator, and is sufficient for this repo's 92-flop scale.
 | `tools/sim/warmup_recorder.py` | records a shift-load stimulus to a VCD (protocol shared with `testbench.py`; used by the replay self-test and the cross-netlist check below) |
 | `tools/sim/selftest_replay.py` | self-tests `replay.py` against the warm-up (see `evidence/warmup-sim.md`) |
 | `tools/sim/selftest_tracediff.py` | self-tests `replay.py`'s `diff_output_traces` on in-memory VCD documents: directed traces pin the held-value rules (the event written last at a repeated timestamp is the one held, the first output listed is the one reported when two diverge at one time, the recording's last change of any signal is the cutoff, and an output with no value is skipped on the recorded side and reported on the simulated side), 1,000 seeded document pairs agree with the comparator that read each history per lookup, and a history count pins one history per output per document (issue #252: 2 over 2,000 timestamps, where the per-lookup comparator builds 8,004, with a control on that comparator); needs no PDK, `iverilog`, `python-sat` or `puzzle/` file |
+| `tools/sim/selftest_testbench.py` | self-tests `testbench.py`'s `build_vcd_replay_testbench` on in-memory VCD documents: directed fixtures pin the replay stimulus rules (signals sharing a VCD identifier each take every change of it, output and unrelated changes are not driven, same-time events on one signal keep their document order, the signals at one timestamp are alphabetical whatever the listed order, an input written out of time order is driven in time order, a scoped signal is found by its name, a vector is driven as one assignment, and an input with no change is only declared), 1,000 seeded documents give the generator's Verilog byte for byte as the generator that read one history per input wrote it, and a change-list pass count pins one pass for one, three or five inputs where that generator scans once per input (issue #266); needs no PDK, `iverilog`, `python-sat` or `puzzle/` file |
 | `tools/sim/selftest_pdk.py` | self-tests `pdk.py`'s resolution order and its no-PDK-anywhere failure path (all three sources mocked; needs no PDK) |
 | `tools/sim/selftest_portmap.py` | self-tests the multi-bit (per-bit-port) `port_map` connection logic against a synthetic DUT (needs a PDK to compile against, but no sky130 cells) |
 | `tools/sim/selftest_cli.py` | self-tests the five `run_*` CLIs' `main()` return contracts: the argparse exit, the nonexistent-input exit code, the `run_solve` `return rc` tail with collaborators mocked, and the PDK-resolution-error exit in both solver CLIs (failure injected in-process; no PDK, no `iverilog`, no `python-sat`) |
@@ -327,9 +328,9 @@ Verilator, and is sufficient for this repo's 92-flop scale.
 
 Which of these run in CI: `scripts/sim-selftests.sh` (issue #108) gates
 `selftest_pdk`, `selftest_seqmodel`, `selftest_tracediff`,
-`selftest_answer`, `selftest_portmap`, `selftest_celltable` (gated in by
-issue #122), `selftest_replay` and `selftest_solve` (gated in by issue
-#118), plus the directed
+`selftest_testbench`, `selftest_answer`, `selftest_portmap`,
+`selftest_celltable` (gated in by issue #122), `selftest_replay` and
+`selftest_solve` (gated in by issue #118), plus the directed
 `run_warmup_directed` run — the shift-load
 protocol's semantic gate, whose cases carry `expected_s` from `A + B == 496`
 (`selftest_replay` alone cannot catch a protocol mutation: it records and
@@ -468,6 +469,19 @@ fetched file required):
 
 ```sh
 python3 -m tools.sim.selftest_tracediff
+```
+
+Replay-testbench self-test (in-memory VCD documents pin the replay
+stimulus `build_vcd_replay_testbench` drives — aliases, document order at
+a repeated timestamp, alphabetical order at one timestamp, time order over
+a shuffled file, scoped names, vectors and an input with no change — check
+1,000 seeded documents against the generator that read one history per
+input, byte for byte, and count change-list passes to pin the one pass,
+with a control on that generator; no PDK, `iverilog`, `python-sat` or
+fetched file required):
+
+```sh
+python3 -m tools.sim.selftest_testbench
 ```
 
 Multi-bit port-map self-test (exercises the per-bit-port `port_map`
