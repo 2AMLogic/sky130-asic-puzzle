@@ -39,6 +39,10 @@
 #                               control need nothing, but the module is
 #                               gated here on HAVE_MODELS so the gate line
 #                               reflects the golden check this exists for.
+#                               --celltable-golden-only passes the module's
+#                               --only golden through, for a CI job that
+#                               already ran the fixture and declaration
+#                               checks in its own earlier step (issue #286).
 #   tools.sim.selftest_replay   — iverilog + models + puzzle/warmup/01_netlist.v
 #   tools.sim.run_warmup_directed --netlist puzzle/warmup/01_netlist.v --random 10
 #                               — the shift-load protocol's SEMANTIC gate
@@ -67,16 +71,20 @@
 # output lands in .sim-work/ (gitignored), so the tree stays clean.
 #
 # Flags: --require-pdk (a missing iverilog, models or python-sat is a
-# failure, not a skip).
+# failure, not a skip); --celltable-golden-only (selftest_celltable runs
+# its golden 69-cell check alone, without the fixture and declaration
+# checks it runs by default).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 REQUIRE_PDK=0
+CELLTABLE_GOLDEN_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --require-pdk) REQUIRE_PDK=1 ;;
+    --celltable-golden-only) CELLTABLE_GOLDEN_ONLY=1 ;;
     -h|--help) sed -n '2,/^[^#]/{ /^[^#]/d; p; }' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "sim-selftests: unknown argument $arg" >&2; exit 2 ;;
   esac
@@ -156,9 +164,18 @@ fi
 # 5. Celltable port-direction self-test — the golden 69-cell check resolves
 #    the sky130 models with resolve_sky130_models() (issue #122), so it runs
 #    wherever a PDK is installed, not only on the baseline's recording host.
-#    Needs models only — no iverilog, no fetched netlist.
+#    Needs models only — no iverilog, no fetched netlist. By default the
+#    module runs its fixture, control and declaration checks here too;
+#    --celltable-golden-only leaves those out for a CI job that ran them
+#    in an earlier step, ahead of the fetch (issue #286). Either way the
+#    module stays gated on HAVE_MODELS, so --require-pdk still fails the
+#    run when the golden check cannot resolve its models.
 if [ "$HAVE_MODELS" -eq 1 ]; then
-  run_py "tools.sim.selftest_celltable" tools.sim.selftest_celltable
+  if [ "$CELLTABLE_GOLDEN_ONLY" -eq 1 ]; then
+    run_py "tools.sim.selftest_celltable --only golden" tools.sim.selftest_celltable --only golden
+  else
+    run_py "tools.sim.selftest_celltable" tools.sim.selftest_celltable
+  fi
 else
   note "skip" "tools.sim.selftest_celltable — needs resolvable sky130 models (the golden 69-cell check)"
 fi

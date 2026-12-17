@@ -323,13 +323,18 @@ class Matcher:
             cand_b = [i for i in groups_b[key] if i not in st.inst_ba]
             # instances already matched on A's net must be matched to instances
             # sitting on B's net, or the two nets are not really the same net
+            cell, pin = key
             for i in groups_a[key]:
-                if i in st.inst_ab and st.inst_ab[i] not in groups_b[key]:
+                ib = st.inst_ab.get(i)
+                if ib is None:
+                    continue
+                cb = self.b.inst[ib]
+                if cb.cell != cell or cb.connections.get(pin) != nb:
                     raise Mismatch(
                         "net-neighbourhood-mismatch",
                         f"instance {i!r} sits on net {na!r} in A, but its counterpart "
-                        f"{st.inst_ab[i]!r} does not sit on the corresponding net {nb!r} in B",
-                        {"cell": key[0], "pin": key[1], "net in A": na, "net in B": nb},
+                        f"{ib!r} does not sit on the corresponding net {nb!r} in B",
+                        {"cell": cell, "pin": pin, "net in A": na, "net in B": nb},
                     )
             if not cand_a:
                 continue
