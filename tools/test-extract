@@ -1179,6 +1179,34 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def _synthetic_checks() -> None:
+    print("\n1. Synthetic, well-formed (rotation + naming + direction)")
+    test_well_formed_rotation_and_naming()
+
+    print("\n2. Synthetic, conb_1-style HI/LO pins drive output ports")
+    test_conb_hi_lo_ports_are_outputs()
+
+    print("\n3. Synthetic, unconnected pin (total-or-loud contract)")
+    test_unconnected_pin_is_hard_error()
+
+    print("\n4. Synthetic, spurious supply short")
+    test_spurious_supply_short_is_hard_error()
+
+    print("\n5. Synthetic, region gathering in isolation (layer indices resolved once)")
+    test_gather_regions_resolves_layer_indices_once()
+
+    print("\n6. Synthetic, island index keyed by polygon (hole, two-island query, touches)")
+    test_island_index_keyed_by_polygon()
+
+    print("\n7. Synthetic, placements classified once per extraction")
+    test_placements_classified_once()
+
+    print("\n8. Synthetic, contacted internal pads (poly-joined pad, missing-contact and tie controls)")
+    test_contacted_internal_pads()
+    test_joined_pad_labels()
+    test_met1_pin_to_poly()
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     print("tools/test-extract")
@@ -1205,31 +1233,7 @@ def main(argv: list[str] | None = None) -> int:
         return summarize(results)
 
     if not args.smoke_only:
-        print("\n1. Synthetic, well-formed (rotation + naming + direction)")
-        test_well_formed_rotation_and_naming()
-
-        print("\n2. Synthetic, conb_1-style HI/LO pins drive output ports")
-        test_conb_hi_lo_ports_are_outputs()
-
-        print("\n3. Synthetic, unconnected pin (total-or-loud contract)")
-        test_unconnected_pin_is_hard_error()
-
-        print("\n4. Synthetic, spurious supply short")
-        test_spurious_supply_short_is_hard_error()
-
-        print("\n5. Synthetic, region gathering in isolation (layer indices resolved once)")
-        test_gather_regions_resolves_layer_indices_once()
-
-        print("\n6. Synthetic, island index keyed by polygon (hole, two-island query, touches)")
-        test_island_index_keyed_by_polygon()
-
-        print("\n7. Synthetic, placements classified once per extraction")
-        test_placements_classified_once()
-
-        print("\n8. Synthetic, contacted internal pads (poly-joined pad, missing-contact and tie controls)")
-        test_contacted_internal_pads()
-        test_joined_pad_labels()
-        test_met1_pin_to_poly()
+        _synthetic_checks()
 
     layouts = (
         (

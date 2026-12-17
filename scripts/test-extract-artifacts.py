@@ -23,19 +23,7 @@ class ExtractArtifactsTest(unittest.TestCase):
         # isolation and the smoke-only test can assert they were never called.
         self.layout_independent_checks = {
             name: Mock(name=name)
-            for name in (
-                "test_well_formed_rotation_and_naming",
-                "test_conb_hi_lo_ports_are_outputs",
-                "test_unconnected_pin_is_hard_error",
-                "test_spurious_supply_short_is_hard_error",
-                "test_gather_regions_resolves_layer_indices_once",
-                "test_island_index_keyed_by_polygon",
-                "test_placements_classified_once",
-                "test_contacted_internal_pads",
-                "test_joined_pad_labels",
-                "test_met1_pin_to_poly",
-                "test_cli_open_failures",
-            )
+            for name in ("_synthetic_checks", "test_cli_open_failures")
         }
         # Replay the two extractor outputs at the subprocess boundary. The smoke
         # assertions, result tracker and file publication run as in the CLI.
