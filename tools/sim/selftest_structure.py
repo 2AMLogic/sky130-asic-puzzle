@@ -16,9 +16,9 @@ kept verbatim below as `_reference_report()`:
      stages, a cluster with feedback, and a counter broadcast to a shift
      chain — build to the expected `StructureReport`, field for field,
      and so does the reference on each of them.
-  2. [corpus] 1,000 seeded models give the reference's report, and the
-     corpus is counted to reach each kind of cone and state graph the
-     report distinguishes.
+  2. [corpus] 1,000 seeded models have gates in topological order and
+     give the reference's report. The corpus is counted to reach each
+     kind of cone and state graph the report distinguishes.
   3. [scan] the fixtures and models with two to twenty-four fan-in roots —
      a flip-flop D pin or an output each — pass over the gate list once,
      whatever the number of roots, and a model with no root or no gate
@@ -382,13 +382,12 @@ def _seeded_model(seed: int) -> SeqModel:
             if j == 1 and rng.random() < 0.5:
                 out_nets.append(None)
             else:
-                net = f"n{k}_{j}"
-                out_nets.append(net)
-                nets.append(net)
+                out_nets.append(f"n{k}_{j}")
         in_nets = tuple(
             rng.choice(nets[-3:] if rng.random() < 0.5 else nets) for _ in range(n_inputs)
         )
         gates.append(Gate(f"g{k}", TABLES[cell], in_nets, tuple(out_nets)))
+        nets.extend(net for net in out_nets if net is not None)
     ffs = [_flop(f"f{k}", rng.choice(nets), rng.choice(FLOP_CELLS)) for k in range(n_ffs)]
     outputs = [rng.choice(nets) for _ in range(rng.randrange(1, 6))]
     return _model(f"seed_{seed}", inputs, outputs, ffs, gates, undriven)
@@ -396,6 +395,7 @@ def _seeded_model(seed: int) -> SeqModel:
 
 def _kinds(model: SeqModel, report: StructureReport) -> set[str]:
     """Name each kind of cone and state graph a model and its report contain."""
+    gate_inputs = {net for gate in model.gates for net in gate.in_nets}
     cones = [
         *(report.preds[n] | report.input_driven[n] for n in report.preds),
         *report.output_cones.values(),
@@ -405,9 +405,9 @@ def _kinds(model: SeqModel, report: StructureReport) -> set[str]:
         kinds.add("no flip-flop")
     if not model.gates:
         kinds.add("no gate")
-    if any(net in CONSTANTS for gate in model.gates for net in gate.in_nets):
+    if gate_inputs.intersection(CONSTANTS):
         kinds.add("constant read")
-    if report.undriven_nets:
+    if gate_inputs.intersection(model.undriven_nets):
         kinds.add("undriven net read")
     if any(out is None for gate in model.gates for out in gate.out_nets):
         kinds.add("unconnected output pin")
@@ -558,6 +558,19 @@ class ReportFixtureTest(unittest.TestCase):
 
 class SeededReportTest(unittest.TestCase):
     """Check 2: the seeded corpus gives the reference's report, and reaches each kind."""
+
+    def test_every_model_has_gates_in_topological_order(self):
+        for seed in range(CORPUS_SEEDS):
+            model = _seeded_model(seed)
+            available = set(model.inputs)
+            available.update(model.q_nets(), model.const_nets, model.undriven_nets)
+            for gate in model.gates:
+                unavailable = set(gate.in_nets) - available
+                self.assertFalse(
+                    unavailable,
+                    f"seed {seed}, {gate.inst}: reads unavailable nets {sorted(unavailable)}",
+                )
+                available.update(net for net in gate.out_nets if net is not None)
 
     def test_every_model_agrees_with_the_reference(self):
         for seed in range(CORPUS_SEEDS):
