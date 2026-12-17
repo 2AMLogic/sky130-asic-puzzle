@@ -3,13 +3,17 @@
 
 Run with no arguments:  `tools/test-compare`  (or `npm test`).
 
-Three families of check:
+Four families of check:
 
 * **Synthetic** — small hand-built netlists covering the cases that are easy to
   get wrong: an automorphic circuit that only a backtracking search can decide,
   a crossed-output pair that has an identical cell histogram and degree sequence
   but is a different circuit, pin-role swaps on a commutative gate, and fill-cell
   count handling.  These need no external files, so they run anywhere.
+* **Reader** — `tools/verilog_netlist`'s `assign` folding, parsed in-process: a
+  chained alias resolves to the port it ends at, a constant outranks the port
+  it is tied to, a two-name cycle collapses to one net, and the alias table
+  holds only the links between aliases.
 * **Seeded mappings** — the matcher driven in-process over a hand-seeded
   correspondence to control which pairs are matched before the net walk.
   The checks verify that the first neighbourhood mismatch identifies the
@@ -179,6 +183,19 @@ ASSIGN_ALIAS = module(
     f" {BUF} q (.A(m0), .X(o0));\n"
     f" {BUF} r (.A(i1), .X(m1));\n"
     f" {BUF} s (.A(m1), .X(o1));\n"
+)
+
+ASSIGN_CHAIN = module(
+    " wire w1;\n wire w2;\n wire w3;\n wire unused;\n wire c1;\n wire c2;\n"
+    " assign w3 = w2;\n assign w2 = w1;\n assign w1 = i0;\n"
+    " assign o1 = 1'b0;\n"
+    " assign c1 = c2;\n assign c2 = c1;\n"
+    f" {BUF} p (.A(w3), .X(o0));\n"
+    f" {BUF} q (.A(o1), .X(z0));\n"
+    f" {BUF} r (.A(c1), .X(z1));\n"
+    f" {BUF} s (.A(c2), .X(z2));\n",
+    ports="i0, o0, o1",
+    decls=" input i0;\n output o0;\n output o1;\n",
 )
 
 FILL_EXTRA = module(
@@ -509,6 +526,47 @@ def synthetic_checks(tmp: str) -> None:
     expect("synthetic: JSON netlist form compares against Verilog", code == 0, out)
 
 
+def reader_checks() -> None:
+    """Parse the alias fixtures in-process and inspect the reader's own output."""
+    plain = vn._Parser(vn.tokenize(CROSSED_A), "<CROSSED_A>")
+    plain.parse()
+    expect(
+        "reader: a netlist without `assign` leaves the alias table empty",
+        plain.parent == {},
+        f"{len(plain.parent)} entries: {sorted(plain.parent)}",
+    )
+
+    chain = vn._Parser(vn.tokenize(ASSIGN_CHAIN), "<ASSIGN_CHAIN>")
+    netlist = chain.parse()
+    expected = {
+        "schema": vn.SCHEMA,
+        "top": "t",
+        "ports": [
+            {"name": "i0", "direction": "input"},
+            {"name": "o0", "direction": "output"},
+            {"name": "o1", "direction": "output"},
+        ],
+        "nets": ["1'b0", "c1", "i0", "o0", "unused", "z0", "z1", "z2"],
+        "instances": [
+            {"name": "p", "cell": BUF, "connections": {"A": "i0", "X": "o0"}},
+            {"name": "q", "cell": BUF, "connections": {"A": "1'b0", "X": "z0"}},
+            {"name": "r", "cell": BUF, "connections": {"A": "c1", "X": "z1"}},
+            {"name": "s", "cell": BUF, "connections": {"A": "c1", "X": "z2"}},
+        ],
+    }
+    expect(
+        "reader: chained and cyclic `assign` aliases resolve to the constant, "
+        "the port and the lower name",
+        netlist.to_json() == expected,
+        netlist.to_json_text(),
+    )
+    expect(
+        "reader: the alias table holds only the links between aliases",
+        chain.parent == {"w1": "i0", "w2": "i0", "w3": "i0", "o1": "1'b0", "c2": "c1"},
+        repr(chain.parent),
+    )
+
+
 class RecordingMatcher(compare_mod.Matcher):
     def __init__(self, a: compare_mod.Side, b: compare_mod.Side):
         super().__init__(a, b)
@@ -729,6 +787,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="compare-selftest-") as tmp:
         synthetic_checks(tmp)
         branch_index_checks()
+        print()
+        reader_checks()
         print()
         seeded_checks()
         print()
