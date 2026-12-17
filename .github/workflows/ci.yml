@@ -141,6 +141,9 @@ jobs:
       - name: Warm-up LVS rejects invalid arguments before touching reports
         run: ./scripts/test-warmup-klt-lvs-args.sh
 
+      - name: Extractor self-test preserves existing Verilog on failure
+        run: python3 scripts/test-extract-artifacts.py
+
       - name: Extraction mutation check selftest (no PDK, no puzzle files)
         # issue #194: exercises the shared drop-instance mutation helper
         # (scripts/lib/extraction-mutation-check.sh) against committed extracted

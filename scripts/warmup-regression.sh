@@ -110,12 +110,14 @@ mkdir -p "$BUILD"
 # Issue #242. Before, this step ran tools/extract and tools/compare itself
 # and the puzzle regression's extractor self-test repeated both. The smoke
 # test prints the comparator's report, and --warmup-verilog publishes its
-# staged Verilog to $EXTRACTED only after its histogram, port and comparison
-# checks pass; a missing 04_final.gds or 01_netlist.v, or no klayout, fails
-# the run instead of skipping it.
+# staged Verilog to $EXTRACTED after all checks pass, including the CLI
+# checks. The artifact request requires both warm-up files and klayout.
 echo "running: tools/test-extract --layout warmup --warmup-verilog $EXTRACTED"
 "$ROOT/tools/test-extract" --layout warmup --warmup-verilog "$EXTRACTED"
-[ -s "$EXTRACTED" ] || { echo "FAILED — $EXTRACTED was not published." >&2; exit 1; }
+if [[ ! -f "$EXTRACTED" || ! -s "$EXTRACTED" ]]; then
+  echo "FAILED — expected a nonempty Verilog file at $EXTRACTED." >&2
+  exit 1
+fi
 
 echo
 echo "5. Second extractor: 04_final.gds -> klt extract --abstract-cells -> compare"

@@ -6,16 +6,14 @@
 #                     --tools/klt-extract----> build/puzzle-klt.v     --compare--> evidence/puzzle-extracted.v
 #
 # Runs tools/test-extract first (the self-test for tools/gds_extract.py, issue
-# #79) — it lives here rather than in the warm-up regression because its
-# puzzle smoke test reads puzzle/puzzle.gds, which the warm-up deliberately
-# never does.
+# #79) with the puzzle layout. The warm-up regression runs the warm-up
+# layout separately.
 #
 # The tools/extract arrow above is that self-test's own puzzle smoke test
 # (issue #235): --puzzle-verilog keeps the Verilog it would otherwise discard,
 # so the reference extractor reads puzzle.gds once per run and step 2 compares
-# that output. The self-test stages the file and publishes it only when the
-# smoke test's checks pass; any failed self-test exits non-zero, and `set -e`
-# ends this script before step 2 runs.
+# that output. The self-test publishes the staged file after all its checks
+# pass. A failed check ends this script before step 2.
 #
 # --layout puzzle (issue #242) keeps the self-test's synthetic and CLI failure
 # checks here and leaves out its warm-up smoke test, which repeated the
@@ -83,13 +81,8 @@ if ! command -v klt >/dev/null 2>&1; then
 fi
 
 echo; echo "1. Extractor self-test (tools/gds_extract.py) -> build/puzzle-extract.v"; hr
-# Issue #79. This self-test belongs here and NOT in scripts/warmup-regression.sh:
-# its puzzle smoke test reads puzzle/puzzle.gds, and the warm-up regression
-# deliberately never does so the warm-up stays green independently of the
-# puzzle (CLAUDE.md §4, scripts/warmup-regression.sh:9-11). Before #79 it was
-# listed only in package.json's `npm test`, which no CI step invokes, so the
-# synthetic unconnected-pin and supply-short hard-error cases — covered by
-# nothing else — ran in no CI path.
+# Keep the full-layout assertions and the synthetic extractor error cases in
+# this gate. The warm-up regression reads only its own layout.
 "$ROOT/tools/test-extract" --layout puzzle --puzzle-verilog "$BUILD/puzzle-extract.v"
 
 echo; echo "2. compare step 1's build/puzzle-extract.v against evidence/puzzle-extracted.v"; hr
