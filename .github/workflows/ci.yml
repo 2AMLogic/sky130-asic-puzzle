@@ -275,7 +275,10 @@ jobs:
         # build/warmup-extracted.v (issue #242). --require-klt also gates the
         # independent extraction. Only warm-up layout files are read here.
         # Inventory and pins run their synthetic and CLI checks here once.
-        run: ./scripts/warmup-regression.sh --no-fetch --require-klt
+        # --extractor-smoke-only (issue #269) narrows tools/test-extract to
+        # its warm-up smoke test: the extractor's synthetic and CLI checks
+        # run once too, in the puzzle regression below.
+        run: ./scripts/warmup-regression.sh --no-fetch --require-klt --extractor-smoke-only
 
       - name: Warm-up LVS envelopes reproduce (klt lvs --check)
         # issue #159: re-extracts the warm-up layout netlist and runs the cheap
@@ -295,7 +298,9 @@ jobs:
         # against evidence/puzzle-extracted.v, the one-floating-net invariant,
         # and a mutation check. tools/test-extract --layout puzzle keeps its
         # synthetic and CLI checks here and leaves the warm-up extraction to
-        # the warm-up regression (issue #242). Inventory and pins use --layout
+        # the warm-up regression (issue #242). This is the job's only run of
+        # those layout-independent checks, so a synthetic or CLI failure
+        # fails this step (issue #269). Inventory and pins use --layout
         # puzzle --smoke-only for the full layout's instance counts and
         # zero-unresolved-pins check (issues #238, #243).
         run: ./scripts/puzzle-regression.sh --no-fetch --require-klt
