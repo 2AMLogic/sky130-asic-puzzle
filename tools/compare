@@ -290,8 +290,10 @@ class Matcher:
 
     def process_net(self, st: State, na: str) -> None:
         nb = st.net_ab[na]
-        counts_a = self.a.key_counts(na)
-        counts_b = self.b.key_counts(nb)
+        groups_a = self._group(self.a, na)
+        groups_b = self._group(self.b, nb)
+        counts_a = Counter({key: len(insts) for key, insts in groups_a.items()})
+        counts_b = Counter({key: len(insts) for key, insts in groups_b.items()})
         if counts_a != counts_b:
             only_a = counts_a - counts_b
             only_b = counts_b - counts_a
@@ -303,21 +305,19 @@ class Matcher:
                     "net in B": nb,
                     "pins only on A's net": [
                         f"{cell} .{pin} x{n}   [A instances: "
-                        f"{', '.join(self._insts_on(self.a, na, cell, pin))}]"
+                        f"{', '.join(sorted(groups_a[(cell, pin)]))}]"
                         for (cell, pin), n in sorted(only_a.items())
                     ]
                     or "(none)",
                     "pins only on B's net": [
                         f"{cell} .{pin} x{n}   [B instances: "
-                        f"{', '.join(self._insts_on(self.b, nb, cell, pin))}]"
+                        f"{', '.join(sorted(groups_b[(cell, pin)]))}]"
                         for (cell, pin), n in sorted(only_b.items())
                     ]
                     or "(none)",
                 },
             )
 
-        groups_a = self._group(self.a, na)
-        groups_b = self._group(self.b, nb)
         for key in sorted(groups_a):
             cand_a = [i for i in groups_a[key] if i not in st.inst_ab]
             cand_b = [i for i in groups_b[key] if i not in st.inst_ba]
@@ -342,9 +342,6 @@ class Matcher:
                 )
             else:
                 self.deferred.add(na)
-
-    def _insts_on(self, side: Side, net: str, cell: str, pin: str) -> list[str]:
-        return sorted(i for i, p in side.pins_by_net[net] if p == pin and side.inst[i].cell == cell)
 
     @staticmethod
     def _group(side: Side, net: str) -> dict[tuple[str, str], list[str]]:
