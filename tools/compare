@@ -319,14 +319,14 @@ class Matcher:
             )
 
         for key in sorted(groups_a):
-            cand_a = [i for i in groups_a[key] if i not in st.inst_ab]
-            cand_b = [i for i in groups_b[key] if i not in st.inst_ba]
             # instances already matched on A's net must be matched to instances
             # sitting on B's net, or the two nets are not really the same net
             cell, pin = key
+            cand_a: list[str] = []
             for i in groups_a[key]:
                 ib = st.inst_ab.get(i)
                 if ib is None:
+                    cand_a.append(i)
                     continue
                 cb = self.b.inst[ib]
                 if cb.cell != cell or cb.connections.get(pin) != nb:
@@ -338,6 +338,7 @@ class Matcher:
                     )
             if not cand_a:
                 continue
+            cand_b = [i for i in groups_b[key] if i not in st.inst_ba]
             if len(cand_a) == 1 and len(cand_b) == 1:
                 self.match_inst(
                     st,
