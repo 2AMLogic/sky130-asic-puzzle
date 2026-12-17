@@ -78,22 +78,26 @@ class Side:
     def __init__(self, netlist: vn.Netlist, ignore_power: bool, fill_prefixes: tuple[str, ...]):
         self.nl = netlist
         self.label = netlist.source
-        self.fill: list[vn.Instance] = []
+        self.fill: Counter = Counter()
         self.inst: dict[str, vn.Instance] = {}
         self.pins_by_net: dict[str, list[tuple[str, str]]] = defaultdict(list)
 
         for raw in netlist.instances:
-            conns = dict(raw.connections)
+            if vn.is_fill(raw.cell, fill_prefixes):
+                self.fill[raw.cell] += 1
+                continue
             if ignore_power:
                 conns = {
                     pin: net
-                    for pin, net in conns.items()
+                    for pin, net in raw.connections.items()
                     if pin not in vn.POWER_PINS and net not in vn.POWER_NETS
                 }
-            inst = vn.Instance(name=raw.name, cell=raw.cell, connections=conns)
-            if vn.is_fill(raw.cell, fill_prefixes) or not conns:
-                self.fill.append(inst)
+            else:
+                conns = dict(raw.connections)
+            if not conns:
+                self.fill[raw.cell] += 1
                 continue
+            inst = vn.Instance(name=raw.name, cell=raw.cell, connections=conns)
             if inst.name in self.inst:
                 raise ValueError(f"{self.label}: duplicate instance name {inst.name!r}")
             self.inst[inst.name] = inst
@@ -109,9 +113,6 @@ class Side:
 
     def key_counts(self, net: str) -> Counter:
         return Counter((self.inst[i].cell, pin) for i, pin in self.pins_by_net[net])
-
-    def fill_histogram(self) -> Counter:
-        return Counter(i.cell for i in self.fill)
 
     def cell_histogram(self) -> Counter:
         return Counter(i.cell for i in self.inst.values())
@@ -613,7 +614,7 @@ def verify(a: Side, b: Side, st: State) -> list[str]:
 
 
 def build_report(a: Side, b: Side, st: State | None, mismatch: Mismatch | None, args) -> dict:
-    fill_a, fill_b = a.fill_histogram(), b.fill_histogram()
+    fill_a, fill_b = a.fill, b.fill
     fill_diff = (fill_a - fill_b) + (fill_b - fill_a)
     cells_a, cells_b = a.cell_histogram(), b.cell_histogram()
     cell_diff = (cells_a - cells_b) + (cells_b - cells_a)
@@ -623,7 +624,7 @@ def build_report(a: Side, b: Side, st: State | None, mismatch: Mismatch | None, 
             "path": a.label,
             "top": a.nl.top,
             "signal_instances": len(a.inst),
-            "fill_instances": len(a.fill),
+            "fill_instances": sum(a.fill.values()),
             "nets": len(a.nets),
             "ports": a.ports,
         },
@@ -631,7 +632,7 @@ def build_report(a: Side, b: Side, st: State | None, mismatch: Mismatch | None, 
             "path": b.label,
             "top": b.nl.top,
             "signal_instances": len(b.inst),
-            "fill_instances": len(b.fill),
+            "fill_instances": sum(b.fill.values()),
             "nets": len(b.nets),
             "ports": b.ports,
         },

@@ -42,6 +42,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -90,6 +91,14 @@ def compare(a: str, b: str, *extra: str) -> tuple[int, str]:
     if code == 2:
         return code, out + err
     return code, out
+
+
+def json_compare(a: str, b: str, *extra: str) -> tuple[int, dict, str]:
+    code, out = compare(a, b, *extra, "--format", "json")
+    try:
+        return code, json.loads(out), out
+    except json.JSONDecodeError:
+        return code, {}, out
 
 
 def expect(name: str, condition: bool, detail: str = "") -> bool:
@@ -205,6 +214,31 @@ FILL_EXTRA = module(
     f" {BUF} s (.A(m1), .X(o1));\n"
     f" {DECAP} filler_0 ();\n"
     f" {DECAP} filler_1 ();\n"
+)
+
+MYFILL = "sky130_fd_sc_hd__myfill_1"
+FILL_CLASSES = module(
+    f" {BUF} p (.A(i0), .X(m0));\n"
+    f" {INV} q (.A(m0), .Y(o0));\n"
+    f" {DECAP} filler_0 ();\n"
+    f" {DECAP} filler_1 ();\n"
+    f" {MYFILL} c0 (.A(m0));\n"
+    f" {INV} e0 ();\n"
+    f" {NAND} p0 (.VPWR(VPWR), .VGND(VGND));\n",
+    ports="i0, o0",
+    decls=" input i0;\n output o0;\n",
+)
+FILL_CLASSES_EXTRA = module(
+    f" {BUF} p (.A(i0), .X(m0));\n"
+    f" {INV} q (.A(m0), .Y(o0));\n"
+    f" {DECAP} filler_0 ();\n"
+    f" {DECAP} filler_1 ();\n"
+    f" {MYFILL} c0 (.A(m0));\n"
+    f" {MYFILL} c1 (.A(m0));\n"
+    f" {INV} e0 ();\n"
+    f" {NAND} p0 (.VPWR(VPWR), .VGND(VGND));\n",
+    ports="i0, o0",
+    decls=" input i0;\n output o0;\n",
 )
 
 # A: every buffer's .A and .X sit on two private wires.  B: both pins are tied
@@ -515,6 +549,47 @@ def synthetic_checks(tmp: str) -> None:
     )
     code, out = compare(ca, fill, "--strict-fill")
     expect("synthetic: --strict-fill makes a fill count difference fatal", code == 1, out)
+
+    classes = write(tmp, "fill_classes.v", FILL_CLASSES)
+    classes_extra = write(tmp, "fill_classes_extra.v", FILL_CLASSES_EXTRA)
+    side = compare_mod.Side(
+        vn.parse_verilog(FILL_CLASSES), ignore_power=True, fill_prefixes=("myfill",)
+    )
+    expect(
+        "synthetic: prefix-matched, empty and power-only instances are counted, not indexed",
+        side.fill == Counter({DECAP: 2, INV: 1, NAND: 1, MYFILL: 1})
+        and sum(side.fill.values()) == 5
+        and sorted(side.inst) == ["p", "q"],
+        f"fill={side.fill!r} inst={sorted(side.inst)}",
+    )
+    kept = compare_mod.Side(
+        vn.parse_verilog(FILL_CLASSES), ignore_power=False, fill_prefixes=("myfill",)
+    )
+    expect(
+        "synthetic: --keep-power indexes a power-only instance instead of counting it as fill",
+        kept.fill == Counter({DECAP: 2, INV: 1, MYFILL: 1})
+        and sorted(kept.inst) == ["p", "p0", "q"],
+        f"fill={kept.fill!r} inst={sorted(kept.inst)}",
+    )
+    code, report, out = json_compare(classes, classes, "--fill-prefix", "myfill", "--keep-power")
+    expect(
+        "synthetic: JSON reports the total and per-type fill counts under a custom prefix",
+        code == 0
+        and report.get("a", {}).get("fill_instances") == 4
+        and report.get("a", {}).get("signal_instances") == 3
+        and report.get("fill", {}).get("a") == {DECAP: 2, INV: 1, MYFILL: 1},
+        out,
+    )
+    code, report, out = json_compare(
+        classes, classes_extra, "--fill-prefix", "myfill", "--strict-fill"
+    )
+    expect(
+        "synthetic: --strict-fill reports a custom-prefix fill difference and exits 1",
+        code == 1
+        and report.get("failure", {}).get("kind") == "fill-count-mismatch"
+        and report.get("failure", {}).get("differences") == {MYFILL: {"a": 1, "b": 2}},
+        out,
+    )
 
     code, out = compare(ca, os.path.join(tmp, "does-not-exist.v"))
     expect("synthetic: a missing input exits 2 (error), not 1 (not equivalent)", code == 2, out)
