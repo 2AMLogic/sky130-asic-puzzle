@@ -28,6 +28,8 @@ verbatim below as `_reference_testbench`:
      byte, and the corpus is counted to reach each of those kinds.
   3. [scan] a recording with one, three or five inputs is passed over
      once, with no `signal_history` call, however many events it holds.
+     An output-only replay has no stimulus to collect and is not passed
+     over at all, yet still gives the reference's Verilog (issue #278).
   4. [control] the reference generator on the same recordings is counted
      at one scan per input, so check 3 is not passing for a counter that
      is blind to the per-input scans.
@@ -534,7 +536,11 @@ class GeneratedDocumentsTest(unittest.TestCase):
 
 
 class ChangeListPassTest(unittest.TestCase):
-    """Check 3: one pass over the change list and no history, whatever the inputs or events."""
+    """Check 3: one pass over the change list and no history, whatever the inputs or events.
+
+    An output-only replay has no stimulus to collect, so it makes no pass at
+    all and still gives the reference's Verilog.
+    """
 
     def test_one_pass_for_one_three_and_five_inputs(self):
         for inputs in (1, 3, 5):
@@ -543,6 +549,14 @@ class ChangeListPassTest(unittest.TestCase):
                     doc = CountingDocument(_recording(inputs, events))
                     _generate(doc, [f"in{i}" for i in range(inputs)], OUTPUTS)
                     self.assertEqual(doc.counts(), (1, 0))
+
+    def test_no_pass_for_an_output_only_replay(self):
+        for events in (12, 200_000):
+            with self.subTest(events=events):
+                recorded = _recording(0, events)
+                doc = CountingDocument(recorded)
+                self.assertEqual(_generate(doc, [], OUTPUTS), _reference(recorded, [], OUTPUTS))
+                self.assertEqual(doc.counts(), (0, 0))
 
 
 class ChangeListPassControlTest(unittest.TestCase):
