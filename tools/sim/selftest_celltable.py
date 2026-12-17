@@ -104,11 +104,16 @@ MODULE_HEADER = "module {name} ("
 MODULE_FOOTER = ");\nendmodule\n"
 
 
-def _fixture_model(*bodies: str) -> Path:
-    """Write a minimal behavioural-model file with the given module bodies."""
-    tmp = tempfile.mkdtemp(prefix="celltable-selftest-")
-    path = Path(tmp) / "sky130_fd_sc_hd.v"
-    path.write_text("".join(bodies), encoding="utf-8")
+def _fixture_model(case: unittest.TestCase, body: str) -> Path:
+    """Write a minimal behavioural-model file holding `body` in a fresh scratch directory.
+
+    The directory belongs to the calling unittest case: its removal is registered
+    with `case` before the model is written, so the fixture leaves nothing behind.
+    """
+    tmp = tempfile.TemporaryDirectory(prefix="celltable-selftest-")
+    case.addCleanup(tmp.cleanup)
+    path = Path(tmp.name) / "sky130_fd_sc_hd.v"
+    path.write_text(body, encoding="utf-8")
     return path
 
 
@@ -148,7 +153,7 @@ class ParseTypedDeclarationTest(unittest.TestCase):
     def test_typed_and_bare_styles_parse_identically(self):
         for label, body in (("typed", TYPED_BODY), ("bare", BARE_BODY)):
             with self.subTest(style=label):
-                directions, defined = parse_port_directions(_fixture_model(body))
+                directions, defined = parse_port_directions(_fixture_model(self, body))
                 self.assertEqual(defined, {"sky130_fd_sc_hd__a2111oi_2"})
                 self.assertEqual(directions["sky130_fd_sc_hd__a2111oi_2"], A2111OI_2_DIRS)
 
@@ -161,7 +166,7 @@ class ParseRegLogicVariantsTest(unittest.TestCase):
             _module("sky130_fd_sc_hd__regform_1", "input reg D;\n")
             + _module("sky130_fd_sc_hd__logicform_1", "input logic EN;\noutput logic Q;\n")
         )
-        directions, _ = parse_port_directions(_fixture_model(body))
+        directions, _ = parse_port_directions(_fixture_model(self, body))
         self.assertEqual(directions["sky130_fd_sc_hd__regform_1"], {"D": "input"})
         self.assertEqual(
             directions["sky130_fd_sc_hd__logicform_1"], {"EN": "input", "Q": "output"}
@@ -172,7 +177,7 @@ class PowerOnlyCellAbsentTest(unittest.TestCase):
     """Contract 3: a supply-rails-only module yields no direction entry."""
 
     def test_power_only_module_is_absent_from_direction_map(self):
-        directions, defined = parse_port_directions(_fixture_model(POWER_ONLY_BODY))
+        directions, defined = parse_port_directions(_fixture_model(self, POWER_ONLY_BODY))
         self.assertEqual(defined, {"sky130_fd_sc_hd__decap_3"})
         self.assertNotIn("sky130_fd_sc_hd__decap_3", directions)
 
@@ -182,7 +187,7 @@ class TypeKeywordDoesNotEatNetNamesTest(unittest.TestCase):
 
     def test_net_named_wire_sel_parses_as_a_pin(self):
         body = _module("sky130_fd_sc_hd__wiresel_1", "input wire_sel;\noutput wire_out;\n")
-        directions, _ = parse_port_directions(_fixture_model(body))
+        directions, _ = parse_port_directions(_fixture_model(self, body))
         self.assertEqual(
             directions["sky130_fd_sc_hd__wiresel_1"],
             {"wire_sel": "input", "wire_out": "output"},
@@ -203,12 +208,11 @@ class DeriveCellTablesErrorDiscriminationTest(unittest.TestCase):
         )
 
     def _assert_raises_with_message(self, cells, fixture_body) -> str:
-        with tempfile.TemporaryDirectory(prefix="celltable-selftest-") as tmp:
-            models = self._models(_fixture_model(fixture_body))
-            with self.assertRaises(CellTableError) as ctx:
-                derive_cell_tables(
-                    cells, models, work_dir=Path(tmp) / "work"
-                )
+        models = self._models(_fixture_model(self, fixture_body))
+        with self.assertRaises(CellTableError) as ctx:
+            derive_cell_tables(
+                cells, models, work_dir=models.behavioural_v.parent / "work"
+            )
         return str(ctx.exception)
 
     def test_defined_but_unparseable_message(self):
