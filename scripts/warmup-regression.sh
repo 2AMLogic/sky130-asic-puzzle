@@ -40,12 +40,9 @@
 #      untouched. The puzzle regression runs the same self-test with its
 #      warm-up half left out (--layout puzzle), so CI extracts and compares
 #      the warm-up once, here. By default the self-test also runs the
-#      extractor's five synthetic cases and two CLI GDS-open failure probes,
-#      which depend on no real layout and which the puzzle regression's run
-#      keeps. --extractor-smoke-only (issue #269) adds --smoke-only, so step
-#      4 is the warm-up smoke test alone (4 checks, not 22) and a synthetic
-#      or CLI failure reddens the puzzle regression instead; CI passes it,
-#      and with no argument this step is unchanged.
+#      extractor's synthetic cases and CLI GDS-open failure probes. CI passes
+#      --extractor-smoke-only (issue #269) to run just the warm-up smoke test
+#      in step 4. The puzzle regression runs the layout-independent checks.
 #
 # Extraction output is written to build/ (gitignored) and never committed: it is
 # a derived representation of an upstream file that carries no license

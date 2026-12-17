@@ -29,6 +29,7 @@ class ExtractArtifactsTest(unittest.TestCase):
                 "test_unconnected_pin_is_hard_error",
                 "test_spurious_supply_short_is_hard_error",
                 "test_gather_regions_resolves_layer_indices_once",
+                "test_placements_classified_once",
                 "test_cli_open_failures",
             )
         }

@@ -3,7 +3,6 @@
   "description": "Reverse-engineering canary for klayout-tools — warm-up regression harness",
   "private": true,
   "scripts": {
-    "worktree:return": "./.loom/scripts/worktree-return.sh",
     "fetch": "./scripts/fetch-puzzle.sh",
     "lint": "./scripts/lint.sh",
     "test": "./tools/test-compare && ./tools/test-inventory && ./tools/test-pins && ./tools/test-extract && ./tools/test-klt-extract",
